@@ -432,7 +432,7 @@ def build(today=None):
         part = lambda q, key: d["got"].get(q, {}).get(key)  # half an answer ("20 minutes", no pace) still counts
         words = " / ".join(x for x in d["words"] if x)
         sure, guess = find_medicines(words, meds)
-        r = {"day": k, "status": d["status"], "breathing_0_10": v("breathing"), "fatigue_0_10": v("fatigue"),
+        r = {"day": k, "status": d["status"], "breathing_0_10": v("breathing"), "fatigue_0_10": v("fatigue"), "energy_0_10": v("fatigue", "energy"),
              "medicines_as_usual": None if v("medicines") is None else v("medicines") == "same", "medicine_note": v("medicines", "text"),
              "medicines_mentioned": "; ".join(sure) or None, "medicines_maybe": "; ".join(guess) or None,
              "exercised": part("exercise", "value"), "exercise_minutes": part("exercise", "minutes"), "exercise_pace": part("exercise", "pace"), "exercise_min_per_mile": part("exercise", "mile"),

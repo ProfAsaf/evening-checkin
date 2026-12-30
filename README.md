@@ -9,12 +9,12 @@ It also works without looking at the screen:
 | Say | What happens |
 |---|---|
 | "Record" | starts a check-in, when the first screen says "or say record" |
-| "Anything else?" | says what is still to answer |
+| "What's left?" (or "anything else?") | says what is still to answer |
 | "Read it back" | says the answers. Notes, such as a medicine change, are played in the person's own voice |
 | "Change breathing" (or any other) | asks that one again |
 | "Done" | saves and finishes |
 
-Two soft notes mean "your turn to talk". "Record" needs the microphone set to Allow for this website, and the page to be open. The microphone goes off after a minute and a half on the first screen, and nothing it hears there is kept.
+Two soft notes mean "your turn to talk", and until then the screen says "Wait for the tone". Everyday words work too: energy, short of breath, wiped out, meds, sats, a rough night. If the words do not fit the number ("breathing was good, an 8"), the page asks instead of guessing. "Record" needs the microphone set to Allow for this website, and the page to be open. The microphone goes off after a minute and a half on the first screen, and nothing it hears there is kept.
 
 **The code is public. The data never is.** Each recording is encrypted on the phone before it is saved or sent. Only the private key, kept on the receiver's computer, can open it. There are no accounts, no analytics and no AI service. The live answers come from a small speech model that runs on the phone itself. If automatic sending is on, the encrypted recordings go to one folder in the receiver's own Dropbox, and the page's security policy stops the browser from sending data anywhere else.
 
@@ -65,7 +65,7 @@ python pc/checkin.py show
 
 | Question | Columns |
 |---|---|
-| Breathing, tiredness | `breathing_0_10`, `fatigue_0_10` |
+| Breathing, tiredness | `breathing_0_10`, `fatigue_0_10`. An energy score is turned around ("my energy was a 3" is tiredness 7) and also kept as said, in `energy_0_10` |
 | Medicines | `medicines_as_usual`, `medicine_note`, `medicines_mentioned`, `medicines_maybe` |
 | Exercise | `exercised`, `exercise_minutes`, `exercise_min_per_mile` (from "a 20-minute pace", "3 miles an hour" or "2 miles in 40 minutes"), `exercise_pace` (easy, moderate, hard or mixed, if described in words), `exercise_note` |
 | Oxygen | `oxygen_checked`, `oxygen_low`, `oxygen_high` |
@@ -84,11 +84,12 @@ node --test tests/understand.test.js
 python -m pytest -q
 python tests/live.py <empty work folder>
 python tests/voice.py <empty work folder>
+python tests/update.py <empty work folder>
 python tests/crash.py <empty work folder>
 python tests/e2e.py <empty work folder>
 ```
 
-The first checks how spoken answers are read, and the second the computer's tables. `live.py` tries the live answers with the real speech model, and `voice.py` a whole check-in without touching the screen. `crash.py` checks that recording goes on if that model is too much for the phone. `e2e.py` runs the whole path: the page in Chrome with a computer-made voice, a throwaway key and a stand-in for Dropbox. Add `--whisper` to transcribe for real.
+The first checks how spoken answers are read, and the second the computer's tables. `live.py` tries the live answers with the real speech model, `voice.py` a whole check-in without touching the screen, and `update.py` that phones move to a new version by themselves. With every change, raise `APP_VERSION` in `app.js` and `CACHE` in `sw.js` together. `crash.py` checks that recording goes on if that model is too much for the phone. `e2e.py` runs the whole path: the page in Chrome with a computer-made voice, a throwaway key and a stand-in for Dropbox. Add `--whisper` to transcribe for real.
 
 ## Files made elsewhere
 

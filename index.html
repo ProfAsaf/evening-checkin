@@ -7,8 +7,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#0b1114" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f7f8f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b1114">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
@@ -51,6 +50,7 @@
     <label class="row"><span>Read the questions aloud every time</span><input id="aloud" type="checkbox"></label>
     <label class="row"><span>Show the answers while talking</span><input id="live" type="checkbox"></label>
     <label class="row"><span>Start by saying “record”</span><input id="byVoice" type="checkbox"></label>
+    <label class="row"><span>Light colors</span><input id="light" type="checkbox"></label>
     <button id="byHand" class="row">Send a copy by hand</button>
     <button id="disconnect" class="row">Turn off automatic sending</button>
     <button id="wipe" class="row danger">Delete everything on this phone</button>
@@ -58,11 +58,12 @@
     <h2>Things you can say</h2>
     <ul>
       <li><b>Record</b> starts a check-in, when the first screen says so.</li>
-      <li><b>Anything else?</b> says what is still to answer.</li>
+      <li><b>What's left?</b> says what is still to answer.</li>
       <li><b>Read it back</b> says your answers.</li>
       <li><b>Change breathing</b> (or any other) asks that one again.</li>
       <li><b>Done</b> saves and finishes.</li>
     </ul>
+    <p>Two soft notes mean it is your turn to talk. Energy counts too: “my energy was a 3” goes down as tiredness 7.</p>
     <h2>Where your voice goes</h2>
     <p>Each recording is locked (encrypted) on this phone before it is saved or sent. Only the person holding the key can open it. With automatic sending on, the locked recording goes to that person's private Dropbox folder. Dropbox cannot listen to it, and this phone can add to that folder but cannot open what is in it.</p>
     <p>The answers on the screen are worked out on this phone. No speech service hears your voice. While the first screen says “or say record”, the microphone is on, for up to a minute and a half. Nothing is kept until the check-in starts.</p>

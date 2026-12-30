@@ -128,6 +128,13 @@ def test_pace_is_minutes_per_mile_however_it_was_said(tmp_path, monkeypatch):
     c.show()
 
 
+def test_energy_is_turned_around_and_kept_as_said(tmp_path, monkeypatch):
+    home(tmp_path, monkeypatch, [{**entry(0, "2026-01-01"), **talk("a")}, {**entry(1, "2026-01-02"), **talk("b")}], {"a": ["Breathing 4.", "My energy was a three."], "b": ["Breathing was good, an eight.", "Fatigue 6."]})
+    a, b = (r for _, r in c.build().iterrows())
+    assert (a.fatigue_0_10, a.energy_0_10) == (7, 3)
+    assert b.fatigue_0_10 == 6 and b.energy_0_10 != b.energy_0_10 and b.breathing_0_10 != b.breathing_0_10 and "breathing: 8? 10 is worst" in b.needs_check      # blank, and flagged
+
+
 def test_tapped_parts_are_transcribed_separately(tmp_path, monkeypatch):
     e = {**entry(0, "2026-01-01"), **talk("a")}
     e["answers"][0]["clips"][0]["marks"] = [{"at": 5.0, "q": "breathing", "tap": 1}]

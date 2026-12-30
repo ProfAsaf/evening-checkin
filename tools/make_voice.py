@@ -24,10 +24,10 @@ QUESTIONS = [
     "Did you check your oxygen?",
     "Any trouble sleeping?",
     "And anything else unusual?",
-    "After the tone, just talk.",                            # from here on: tips, only the first time
+    "If you lose track, say: what's left?",                  # from here on: tips, only the first time
     "To hear your answers, say: read it back.",
-    "To hear what's left, say: anything else.",
     "When you finish, say: done.",
+    "Now wait for the tone, then just talk.",
 ]
 
 ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
@@ -59,13 +59,14 @@ def replies():
         "breathing": "Breathing,", "fatigue": "Tiredness,", "medicines": "Medicines,", "exercise": "Exercise,", "oxygen": "Oxygen,", "sleep": "Sleep,", "other": "Anything unusual,",
         "easy": "at an easy pace.", "moderate": "at a moderate pace.", "hard": "at a hard pace.",
         "no change": "No change.", "none": "None.", "not checked": "Not checked.", "no trouble": "No trouble.", "trouble": "You had trouble.", "nothing": "Nothing.",
+        "energy": "Energy,", "worst": "Ten is the worst. What number?",
         "you said": "You said:", "noted": "I have a note.",
         "what number": "What number?", "how long": "How long?", "what pace": "What pace?", "any change": "Any change?", "what changed": "What changed?",
         "any trouble": "Any trouble?", "what was it": "What was it?",
         "ready": "Say record, when you're ready.", "keep going": "It paused. Say record, to keep going.",
         "left": "Still to answer:", "all": "That's everything. When you finish, say done.", "have": "Here's what I have.", "nothing yet": "No answers yet.", "right": "If that's right, say done.",
         "go ahead": "Go ahead.", "saved": "Saved.", "not heard": "I didn't hear anything.", "not saved": "It wasn't saved. Please ask someone to look at the screen.",
-        "help": "You can say: anything else, read it back, change breathing, or done.",
+        "help": "You can say: what's left, read it back, change breathing, or done.",
     }
 
 
@@ -77,7 +78,8 @@ def speaker():
     k = Kokoro.from_session(ort.InferenceSession(str(Path(sys.argv[1]) / "kokoro-v1.0.onnx"), sess_options=o, providers=["CPUExecutionProvider"]), str(Path(sys.argv[1]) / "voices-v1.0.bin"))
 
     def say(text):
-        x, sr = k.create(text, voice=VOICE, speed=1.0, lang="en-us")
+        sounds = k.tokenizer.phonemize(text, "en-us").replace("ɹˈɛkɚd", "ɹᵻkˈɔːɹd")       # "to record", not "a record"
+        x, sr = k.create(sounds, voice=VOICE, speed=1.0, lang="en-us", is_phonemes=True)
         loud = np.flatnonzero(np.abs(x) > 0.01)
         x = x[max(0, loud[0] - int(sr * 0.04)):loud[-1] + int(sr * 0.12)]
         return x / np.abs(x).max() * 0.85, sr

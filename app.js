@@ -3,7 +3,7 @@
    Only the private key (on the receiver's PC) can open it. */
 'use strict';
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 5;
+const APP_VERSION = 6;                    // the same number as CACHE in sw.js
 
 const QUESTIONS = [                        // in the order understand.js expects bare answers; hint = what to say, cue = when voice/questions.mp3 asks it
   { q: 'breathing', name: 'Breathing', hint: '0 to 10', cue: 0 },
@@ -12,7 +12,7 @@ const QUESTIONS = [                        // in the order understand.js expects
   { q: 'exercise', name: 'Exercise', hint: 'how long, what pace?', cue: 8.47 },
   { q: 'oxygen', name: 'Oxygen', hint: 'checked?', cue: 11.5 },
   { q: 'sleep', name: 'Sleep', hint: 'any trouble?', cue: 13.27 },
-  { q: 'other', name: 'Anything else', hint: 'unusual?', cue: 14.93 },
+  { q: 'other', name: 'Unusual', hint: 'anything?', cue: 14.93 },
 ];
 const SILENCE = 75, SETTLED = 25, LONGEST = 600;      // seconds: finish by itself after this much quiet, this much once everything is answered, or this long in all
 
@@ -167,7 +167,7 @@ let opening = null;
 const openMic = () => opening || (opening = reallyOpenMic().finally(() => { opening = null; }));
 async function reallyOpenMic() {
   const open = stream && stream.getAudioTracks()[0];
-  if (open && open.readyState === 'live' && !open.muted && micNode) { ears.postMessage({ kind: 'start', rate: audioCtx.sampleRate }); return; }      // already listening for "record"
+  if (open && open.readyState === 'live' && !open.muted && micNode && ears) { ears.postMessage({ kind: 'start', rate: audioCtx.sampleRate, quick: !!waiting }); return; }      // already listening for "record"
   closeMic();
   if (!navigator.mediaDevices || !window.MediaRecorder) throw Object.assign(new Error('no recorder'), { name: 'NotSupportedError' });
   // plain sound, without the phone-call clean-up, which can swallow quiet or breathy speech
@@ -242,8 +242,9 @@ function startEars() {
   try { ears = new Worker('ears.js', { type: 'module' }); } catch (e) { earsState = 'failed'; return; }
   ears.onerror = (e) => { e.preventDefault(); stopEars('failed'); };
   ears.onmessage = ({ data: m }) => {
+    if (m.kind === 'progress') { onPhone = invited = false; if (waiting) stopWaiting(); }           // still downloading: that takes minutes, so do not promise to listen
     if (m.kind === 'progress') getting(`Getting live answers ready: ${Math.floor(m.part * 100)}%`);
-    if (m.kind === 'ready') { earsState = 'ready'; busy(false); getting(''); if (screen === 'settings') settings(); waitForRecord(); }
+    if (m.kind === 'ready') { earsState = 'ready'; busy(phase === 'listening'); getting(''); if (screen === 'settings') settings(); if (screen === 'ask') paint(); waitForRecord(); }
     if (m.kind === 'failed') stopEars('failed');
     if (m.kind === 'flushed' && flushed) flushed();
     if (m.kind === 'sound' && ownWords.has(m.id)) ownWords.get(m.id)(m.x);
@@ -258,16 +259,21 @@ function startEars() {
   };
 }
 function stopEars(state) {
+  if (waiting) stopWaiting();
   if (ears) ears.terminate();
   ears = null; earsState = state; getting(''); busy(false);
   if (flushed) flushed();
   if (screen === 'ask') { redo = null; paint(); }
 }
 const getting = (text) => { $('getting').textContent = text; };
+/* The speech model takes a few seconds to open. If it is on this phone already, sound is collected meanwhile and nothing said is lost. */
+let onPhone = false;
+const checkPhone = caches.open('checkin-ears-1').then((b) => b.keys()).then((k) => { onPhone = k.length >= 4; }).catch(() => {});
+const canHear = () => !!ears && (earsState === 'ready' || (earsState === 'loading' && onPhone));
 async function lendEars(source) {
-  if (earsState !== 'ready') return;
+  if (!canHear()) return;
   if (!audioCtx.earsReady) { await audioCtx.audioWorklet.addModule('mic.js'); audioCtx.earsReady = true; }
-  ears.postMessage({ kind: 'start', rate: audioCtx.sampleRate });
+  ears.postMessage({ kind: 'start', rate: audioCtx.sampleRate, quick: !!waiting });
   micNode = new AudioWorkletNode(audioCtx, 'mic', { numberOfInputs: 1, numberOfOutputs: 1 });
   micNode.port.onmessage = (e) => { if (ears && !talking && (phase === 'listening' || waiting)) ears.postMessage(e.data, [e.data.buffer]); };
   const mute = audioCtx.createGain(); mute.gain.value = 0;                     // must lead somewhere to run, but silently
@@ -275,7 +281,7 @@ async function lendEars(source) {
 }
 /* Wait for the last words, but not for long. */
 function lastWords() {
-  if (!ears || earsState !== 'ready' || !micNode) return Promise.resolve();
+  if (!ears || !micNode) return Promise.resolve();
   return new Promise((ok) => { const t = setTimeout(ok, 5000); flushed = () => { clearTimeout(t); flushed = null; ok(); }; ears.postMessage({ kind: 'flush' }); });
 }
 const inOrder = () => [...heard.values()].sort((a, b) => a.id - b.id);
@@ -295,15 +301,16 @@ function mark(q) {
   if (clip) clip.marks.push({ at: Math.round((performance.now() - clip.t0) / 10) / 100, q, tap: q ? taps : 0 });
   if (ears) ears.postMessage({ kind: 'mark', q, tap: q ? taps : 0 });
 }
-function again(q) {
+let redoAs = null;                         // "change my energy": the tiredness line, answered as energy
+function again(q, as) {
   if (phase !== 'listening' || earsState !== 'ready') return;
   hush();
-  if (redo === q) endRedo(); else { redo = q; taps++; mark(q); waitRedo(); }
+  if (redo === q) endRedo(); else { redo = q; redoAs = as || q; taps++; mark(redoAs); waitRedo(); }
   lastSound = performance.now();
   paint();
 }
 function waitRedo() { clearTimeout(redoTimer); redoTimer = setTimeout(() => { if (performance.now() - lastSound > 9000) { endRedo(); paint(); } else waitRedo(); }, 3000); }
-function endRedo() { clearTimeout(redoTimer); if (redo) { redo = null; mark(null); } }
+function endRedo() { clearTimeout(redoTimer); if (redo) { redo = redoAs = null; mark(null); } }
 function paint() {
   const live = earsState === 'ready' && phase === 'listening', fresh = !Object.keys(earlier).length;
   for (const { q, hint } of QUESTIONS) {
@@ -314,11 +321,13 @@ function paint() {
     b.lastChild.textContent = redo === q ? 'Say it now' : a ? a.show : hint;
     b.classList.toggle('long', redo !== q && !!a && a.show.length > 16);
   }
-  if (phase === 'listening') $('micText').textContent = redo ? 'Listening' : settled() ? 'All answered' : Object.keys(answers).length ? 'Wrong? Tap it' : 'Listening';
+  $('meter').classList.toggle('off', phase !== 'listening' || !!talking);
+  document.querySelector('.listening').classList.toggle('on', phase === 'listening' && !talking);
+  if (phase === 'listening') $('micText').textContent = talking ? 'Wait for the tone' : redo ? 'Listening' : settled() ? 'All answered' : Object.keys(answers).length ? 'Wrong? Tap it' : 'Listening';
 }
 
 /* ---------- reading the questions aloud, in a recorded voice: the first time, or every time if switched on in Settings ---------- */
-const everyTime = () => localStorage.getItem('checkin-aloud') === 'every', HEARD = '4', TIPS = 17;       // raise HEARD when the questions change, so new ones are read once
+const everyTime = () => localStorage.getItem('checkin-aloud') === 'every', HEARD = '5', TIPS = 17;       // raise HEARD when the questions change, so new ones are read once
 let quiet = null;
 const voice = new Audio();
 // loaded whole, because Safari cannot play sound that a service worker hands over piece by piece
@@ -346,7 +355,7 @@ async function sayAll() {
 /* ---------- talking back: recorded replies, and the person's own words. Nothing said here is taken for an answer ---------- */
 let talking = null, replies = null, replyBytes = null;
 const replySound = new Map(), ownWords = new Map();
-fetch('voice/replies.json').then((r) => r.json()).then(async (list) => { replyBytes = await (await fetch('voice/replies.bin')).arrayBuffer(); replies = list; }).catch(() => {});
+const repliesIn = fetch('voice/replies.json').then((r) => r.json()).then(async (list) => { replyBytes = await (await fetch('voice/replies.bin')).arrayBuffer(); replies = list; }).catch(() => {});
 async function soundOf(x) {
   if (typeof x === 'object') {                             // his own words, kept only in this phone's memory
     const parts = await Promise.all(x.ids.slice(-2).map((id) => new Promise((ok) => { ownWords.set(id, ok); setTimeout(ok, 1000, null); ears.postMessage({ kind: 'sound', id }); }).finally(() => ownWords.delete(id))));
@@ -372,7 +381,7 @@ async function talk(list) {
   if (!audioCtx || audioCtx.state !== 'running' || (!replies && list.some((x) => x !== 'tone'))) return;
   let stop, now = null;
   const stopped = new Promise((ok) => { stop = ok; }), me = talking = { stop: () => { me.off = true; if (now) try { now.stop(); } catch (e) { /* already over */ } stop(); } };
-  aside('phone');
+  aside('phone'); paint();
   try {
     const sounds = await Promise.all(list.map(soundOf));
     for (const b of sounds) {
@@ -384,9 +393,11 @@ async function talk(list) {
     }
     if (!me.off) await new Promise((ok) => setTimeout(ok, 150));                                    // let the room go quiet
   } catch (e) { /* a missing sound must not stop a check-in */ }
-  if (talking === me) talking = null;
-  aside(redo);
+  if (talking !== me) return;                                // something else is being said by now
+  talking = null;
+  aside(redoAs);
   lastSound = performance.now();
+  paint();
 }
 /* Marks a stretch of the recording as the page talking, so the PC skips it too. */
 function aside(q) {
@@ -397,11 +408,11 @@ const known = () => Object.assign({}, earlier, answers), order = () => QUESTIONS
 async function obey(c) {
   if (!c) return;
   if (redo) endRedo();
-  if (c.do === 'done') return finish();
+  if (c.do === 'done' || (c.do === 'enough' && settled())) return finish();
   if (c.do === 'left') await talk([...sayLeft(order(), known(), replies || {}), 'tone']);
   if (c.do === 'read') await talk([...sayBack(order(), known(), replies || {}), 'tone']);
   if (c.do === 'help') await talk(['help', 'tone']);
-  if (c.do === 'change') { await talk([c.q, 'go ahead', 'tone']); if (phase === 'listening' && redo !== c.q) again(c.q); }
+  if (c.do === 'change') { await talk([c.as, 'go ahead', 'tone']); if (phase === 'listening' && redo !== c.q) again(c.q, c.as); }
 }
 
 /* ---------- starting by voice: while the first screen says so, the microphone listens for "record". Nothing is kept ---------- */
@@ -409,7 +420,8 @@ const byVoice = () => localStorage.getItem('checkin-voice') !== 'off', WAIT = 90
 let waiting = null, invited = false, retry = false;
 const canStart = () => phase === 'paused' ? screen === 'ask' : phase === 'idle' && (screen === 'home' || (screen === 'message' && retry));
 async function waitForRecord() {
-  if (waiting || !byVoice() || earsState !== 'ready' || document.hidden || !canStart()) return;
+  await checkPhone;
+  if (waiting || !byVoice() || !canHear() || document.hidden || !canStart()) return;
   const me = waiting = {};
   try {
     if ((await navigator.permissions.query({ name: 'microphone' })).state !== 'granted') throw new Error('would have to ask');      // never surprise him with a question
@@ -419,9 +431,11 @@ async function waitForRecord() {
   if (waiting !== me) { if (!waiting && canStart()) closeMic(); return; }
   me.timer = setTimeout(stopWaiting, WAIT * 1000);
   $('sayStart').textContent = 'or say “record”';
-  const again = phase === 'paused' ? 'keep going' : invited ? null : 'ready';
+  const what = phase === 'paused' ? 'keep going' : invited ? null : 'ready';
   invited = true;
-  if (again) await talk([again]);
+  if (!what) return;
+  await Promise.race([repliesIn, new Promise((ok) => setTimeout(ok, 3000))]);
+  if (waiting === me) await talk([what, 'tone']);
 }
 function stopWaiting() {
   if (!waiting) return;
@@ -445,8 +459,7 @@ let phase = 'idle', entry = null, clips = [], day = null;
 function setPhase(p) {
   phase = p;
   const on = p === 'listening';
-  $('meter').classList.toggle('off', !on);
-  $('micText').textContent = { asking: 'Asking…', starting: 'Getting ready…', listening: 'Listening', paused: 'Paused. It is saved.', saving: 'Saving…' }[p] || '';
+  $('micText').textContent = { asking: 'Wait for the tone', starting: 'Getting ready…', listening: 'Listening', paused: 'Paused. It is saved.', saving: 'Saving…' }[p] || '';
   $('finish').textContent = p === 'asking' ? 'Skip' : 'Done';
   $('finish').disabled = p === 'starting' || p === 'saving';
   $('more').hidden = p !== 'paused'; $('ask').classList.toggle('paused', p === 'paused');
@@ -537,6 +550,12 @@ async function home(justSaved) {
 }
 
 /* ---------- settings ---------- */
+function colors() {
+  const light = localStorage.getItem('checkin-light') === 'on';
+  document.documentElement.classList.toggle('light', light);
+  document.querySelector('meta[name=theme-color]').content = light ? '#f7f8f5' : '#0b1114';
+  $('light').checked = light;
+}
 let copy = null, armed = null;              // the copy is made before the tap, because iPhone only opens the share sheet straight from one
 async function settings(note) {
   const rows = await allRows(), on = !!connection();
@@ -569,6 +588,7 @@ $('openSettings').onclick = () => settings();
 $('closeSettings').onclick = () => home();
 $('aloud').onchange = () => localStorage.setItem('checkin-aloud', $('aloud').checked ? 'every' : 'first');
 $('live').onchange = () => { stopEars('off'); localStorage.setItem(EARS, $('live').checked ? '0' : 'off'); startEars(); };
+$('light').onchange = () => { localStorage.setItem('checkin-light', $('light').checked ? 'on' : 'off'); colors(); };
 $('byVoice').onchange = () => localStorage.setItem('checkin-voice', $('byVoice').checked ? 'on' : 'off');
 $('byHand').onclick = async () => {
   try {
@@ -582,12 +602,26 @@ $('wipe').onclick = async () => {
   const unsent = (await allRows()).filter((r) => !r.sentAt).length;
   twice('wipe', unsent ? `${unsent} not sent yet will be lost for good.` : 'Everything has been sent already.', async () => { await store('readwrite', (s) => s.clear()); earlier = {}; return 'Everything on this phone is deleted.'; });
 };
-document.addEventListener('visibilitychange', () => { if (document.hidden) { stopWaiting(); pause(); } else if (screen === 'home') home(); else waitForRecord(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { invited = false; stopWaiting(); pause(); } else if (screen === 'home') home(); else waitForRecord(); });
 window.addEventListener('pagehide', () => { busy(false); stopWaiting(); pause(); });
 window.addEventListener('online', () => { if (screen === 'home') sendAndTell(); });
 window.addEventListener('hashchange', () => { if (phase === 'idle') connectFromLink(); });
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // the saved copy opens at once; a newer version is fetched behind it and shown straight away, unless he is in the middle of something
+  const reg = navigator.serviceWorker.register('sw.js').catch(() => null);
+  const renew = async () => {
+    const boss = navigator.serviceWorker.controller;
+    if (boss && boss.state !== 'activated') await new Promise((ok) => boss.addEventListener('statechange', ok));      // still clearing away the old copy
+    const saved = (await caches.keys()).filter((k) => k.startsWith('checkin-v')).join();
+    if (!boss || !saved || saved.includes(`checkin-v${APP_VERSION}`) || phase !== 'idle' || screen !== 'home') return;
+    if (sessionStorage.getItem('checkin-renewed') !== saved) { sessionStorage.setItem('checkin-renewed', saved); location.reload(); }       // once per version
+  };
+  const look = async () => { const r = await reg; if (!r || document.hidden) return; await r.update().catch(() => {}); renew(); };       // browsers put this off otherwise
+  navigator.serviceWorker.addEventListener('controllerchange', renew);
+  look(); document.addEventListener('visibilitychange', look);
+}
+colors();
 tick();
 connectFromLink().then((did) => { if (!did) home(); });

@@ -48,6 +48,7 @@ async function load() {
   past0 = decoder.inputNames.filter((n) => n.startsWith('past'));
   await transcribe(new Float32Array(16000));                    // the first run is slow, so it happens now
   post({ kind: 'ready' });
+  work();                                                       // whatever was said while this was loading
 }
 
 /* ---------- sound to words ---------- */
@@ -125,11 +126,12 @@ function to16k(x) {
 }
 
 /* ---------- cutting at pauses ---------- */
-const FRAME = 480, PAUSE = 20, KEEP = 9, MOST = 500;       // in frames of 0.03 s: 0.6 s of quiet ends a phrase, 15 s is the longest
+const FRAME = 480, PAUSE = 20, QUICK = 12, KEEP = 9, MOST = 500;       // in frames of 0.03 s: 0.6 s of quiet ends a phrase, 15 s is the longest
 let frame = new Float32Array(FRAME), fill = 0, levels = [], limit = 0.012, before = [], seg = null, ids = 0, target = { q: null, tap: 0 };
 let kept = new Map();                      // the last few minutes of phrases, so the page can play the person's own words back
+let pause = PAUSE;                         // shorter while waiting for "record", so that it starts sooner
 let jobs = [], busy = false, cost = 1, flushing = false;
-function start(rate) { setRate(rate); target = { q: null, tap: 0 }; fill = 0; levels = []; limit = 0.012; before = []; seg = null; jobs = []; flushing = false; }
+function start(rate, quick) { setRate(rate); pause = quick ? QUICK : PAUSE; target = { q: null, tap: 0 }; fill = 0; levels = []; limit = 0.012; before = []; seg = null; jobs = []; flushing = false; }
 function hear(x) {
   for (const v of to16k(x)) {
     frame[fill++] = v;
@@ -153,7 +155,7 @@ function listen(f) {
     return;
   }
   seg.frames.push(f); seg.peaks.push(peak);
-  if (on) { seg.loud++; seg.quiet = 0; } else if (++seg.quiet >= PAUSE) return close(seg.frames.length - PAUSE + KEEP);
+  if (on) { seg.loud++; seg.quiet = 0; } else if (++seg.quiet >= pause) return close(seg.frames.length - pause + KEEP);
   if (seg.frames.length >= MOST) {                          // talking without a pause: cut at the quietest moment lately
     let q = MOST - 100;
     for (let i = q; i < MOST - 5; i++) if (seg.peaks[i] < seg.peaks[q]) q = i;
@@ -191,7 +193,7 @@ async function work() {
 }
 self.onmessage = ({ data }) => {
   if (data instanceof Float32Array) return hear(data);
-  if (data.kind === 'start') start(data.rate);
+  if (data.kind === 'start') start(data.rate, data.quick);
   if (data.kind === 'mark') { close(); target = { q: data.q, tap: data.tap }; work(); }
   if (data.kind === 'sound') post({ kind: 'sound', id: data.id, x: kept.get(data.id) || null });
   if (data.kind === 'forget') kept.delete(data.id);
