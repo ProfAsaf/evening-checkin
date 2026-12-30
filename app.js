@@ -3,7 +3,7 @@
    Only the private key (on the receiver's PC) can open it. */
 'use strict';
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 6;                    // the same number as CACHE in sw.js
+const APP_VERSION = 7;                    // the same number as CACHE in sw.js
 
 const QUESTIONS = [                        // in the order understand.js expects bare answers; hint = what to say, cue = when voice/questions.mp3 asks it
   { q: 'breathing', name: 'Breathing', hint: '0 to 10', cue: 0 },
@@ -247,13 +247,17 @@ function startEars() {
     if (m.kind === 'ready') { earsState = 'ready'; busy(phase === 'listening'); getting(''); if (screen === 'settings') settings(); if (screen === 'ask') paint(); waitForRecord(); }
     if (m.kind === 'failed') stopEars('failed');
     if (m.kind === 'flushed' && flushed) flushed();
+    if (m.kind === 'heard' && m.mid) m.text = m.text.replace(/(\b.{6,}?)[ ,.]+\1.*$/i, '$1').replace(/\s*\S+$/, '');           // the last word is probably only half said
     if (m.kind === 'sound' && ownWords.has(m.id)) ownWords.get(m.id)(m.x);
     const answering = !waiting && ['listening', 'saving', 'paused'].includes(phase);
     if (m.kind === 'heard' && !answering) ears.postMessage({ kind: 'forget', id: m.id });          // not part of a check-in
     if (m.kind === 'heard' && waiting && m.final) startOr(m.text);
+    else if (m.kind === 'heard' && m.part) { if (answering) caption(m); }                          // only the end of a long sentence: shown, not used
     else if (m.kind === 'heard' && answering) {
       if (m.text) heard.set(m.id, m); else heard.delete(m.id);
+      if (phase === 'listening') caption(m);
       work();
+      if (m.final && m.text) localStorage.setItem('checkin-speed', String(m.cost));
       if (m.final && phase === 'listening') obey(command(m.text));
     }
   };
@@ -263,7 +267,7 @@ function stopEars(state) {
   if (ears) ears.terminate();
   ears = null; earsState = state; getting(''); busy(false);
   if (flushed) flushed();
-  if (screen === 'ask') { redo = null; paint(); }
+  if (screen === 'ask') { redo = null; caption(); paint(); }
 }
 const getting = (text) => { $('getting').textContent = text; };
 /* The speech model takes a few seconds to open. If it is on this phone already, sound is collected meanwhile and nothing said is lost. */
@@ -284,15 +288,34 @@ function lastWords() {
   if (!ears || !micNode) return Promise.resolve();
   return new Promise((ok) => { const t = setTimeout(ok, 5000); flushed = () => { clearTimeout(t); flushed = null; ok(); }; ears.postMessage({ kind: 'flush' }); });
 }
+/* The words themselves, as they are being said. Not read out by a screen reader: the microphone would hear it. */
+let captionTimer = null;
+function caption(m) {
+  clearTimeout(captionTimer);
+  let t = m && phase === 'listening' && !talking ? m.text : '';
+  if (t && m.part) t = '… ' + t.replace(/^\S+\s*/, '');                                         // it starts in the middle of a word
+  if (t && m.mid) t += ' …';
+  $('words').textContent = t.length > 38 ? '… ' + t.slice(t.indexOf(' ', t.length - 37) + 1) : t;         // the latest two lines
+  $('ask').classList.toggle('talking', !!t);
+  if (t && m.final) captionTimer = setTimeout(caption, 1500);
+}
 const inOrder = () => [...heard.values()].sort((a, b) => a.id - b.id);
-const pieces = () => inOrder().map((m) => ({ text: m.text, q: m.q, tap: m.tap, guess: m.guess }));
+const pieces = (list) => (list || inOrder()).map((m) => ({ text: m.text, q: m.q, tap: m.tap, guess: m.guess }));
 const settled = () => QUESTIONS.every(({ q }) => (answers[q] || earlier[q] || {}).ok);
 let next = null;
 function work() {
-  const u = understand(pieces());
+  const u = understand(pieces()), all = inOrder();
   answers = u.answers; next = u.next;
-  const ids = inOrder().map((m) => m.id);
-  for (const a of Object.values(answers)) a.ids = a.from.map((i) => ids[i]);
+  // while a sentence is still going on: show what is clear so far, paler, and do not ask yet about what is not
+  if (all.some((m) => !m.final)) {
+    const before = understand(pieces(all.filter((m) => m.final))).answers;
+    for (const [q, a] of Object.entries(answers)) {
+      const open = a.from.some((i) => !all[i].final);
+      const mid = a.from.some((i) => all[i].mid);
+      if (open && (!a.ok || (mid && q === 'other'))) { if (before[q]) answers[q] = before[q]; else delete answers[q]; } else a.soon = mid;
+    }
+  }
+  for (const a of Object.values(answers)) a.ids = a.from.map((i) => (all[i] || {}).id);
   if (redo && [...heard.values()].some((m) => m.tap === taps && m.final) && answers[redo] && answers[redo].ok) endRedo();
   paint();
 }
@@ -319,6 +342,7 @@ function paint() {
     b.className = redo === q ? 'now' : a ? (a.ok ? 'ok' : 'unsure') : '';
     if (live && !redo && q === next && fresh) b.classList.add('now');
     b.lastChild.textContent = redo === q ? 'Say it now' : a ? a.show : hint;
+    b.classList.toggle('soon', redo !== q && !!a && !!a.soon);
     b.classList.toggle('long', redo !== q && !!a && a.show.length > 16);
   }
   $('meter').classList.toggle('off', phase !== 'listening' || !!talking);
@@ -381,7 +405,7 @@ async function talk(list) {
   if (!audioCtx || audioCtx.state !== 'running' || (!replies && list.some((x) => x !== 'tone'))) return;
   let stop, now = null;
   const stopped = new Promise((ok) => { stop = ok; }), me = talking = { stop: () => { me.off = true; if (now) try { now.stop(); } catch (e) { /* already over */ } stop(); } };
-  aside('phone'); paint();
+  aside('phone'); caption(); paint();
   try {
     const sounds = await Promise.all(list.map(soundOf));
     for (const b of sounds) {
@@ -458,6 +482,7 @@ const rows = Object.fromEntries(QUESTIONS.map(({ q }) => [q, document.createElem
 let phase = 'idle', entry = null, clips = [], day = null;
 function setPhase(p) {
   phase = p;
+  caption();
   const on = p === 'listening';
   $('micText').textContent = { asking: 'Wait for the tone', starting: 'Getting ready…', listening: 'Listening', paused: 'Paused. It is saved.', saving: 'Saving…' }[p] || '';
   $('finish').textContent = p === 'asking' ? 'Skip' : 'Done';
@@ -563,6 +588,8 @@ async function settings(note) {
   $('sending').textContent = on ? 'On' : 'Not set up';
   $('aloud').checked = everyTime(); $('live').checked = localStorage.getItem(EARS) !== 'off' && earsState !== 'failed';
   $('byVoice').checked = byVoice();
+  const speed = parseFloat(localStorage.getItem('checkin-speed'));                              // seconds of work per second of talk
+  $('speed').textContent = speed ? `Speed: this phone works out a short sentence in about ${Math.max(0.1, speed * 2.5).toFixed(1)} seconds.` : '';
   $('byHand').disabled = !copy; $('disconnect').hidden = !on;
   $('disconnect').textContent = 'Turn off automatic sending'; $('wipe').textContent = 'Delete everything on this phone';
   $('settingsNote').textContent = note || ''; armed = null;

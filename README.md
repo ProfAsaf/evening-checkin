@@ -2,7 +2,7 @@
 
 A one-minute spoken diary for someone who doesn't have the energy to keep one. One big button. Press it, talk, and press Done. The screen lists seven things to mention: breathing (0 to 10), tiredness (0 to 10), medicine changes, exercise (how long, what pace), oxygen, sleep, and anything unusual. The first time, a recorded voice also reads them aloud.
 
-The answers fill in on the screen as the person talks. If one is wrong, they tap it and say it again.
+The words appear on the screen as the person says them, and the answers fill in as soon as they are clear. An answer in a paler color is still being worked out. If one is wrong, they tap it and say it again.
 
 It also works without looking at the screen:
 

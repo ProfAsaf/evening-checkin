@@ -31,6 +31,10 @@ with sync_playwright() as p:
     def table():
         return page.evaluate("Object.fromEntries(QUESTIONS.map(({q}) => [q, rows[q].lastChild.textContent]))")
 
+    # every change of the words under the list and of the "Unusual" row, with the time
+    page.add_init_script("""window.said = []; window.unusual = new Set(); addEventListener('DOMContentLoaded', () => setInterval(() => {
+        const t = document.getElementById('words').textContent; if (t && (!said.length || said[said.length - 1] !== t)) said.push(t);
+        if (phase === 'listening' && rows.other) unusual.add(rows.other.lastChild.textContent); }, 20))""")
     page.goto(URL)
     until("earsState !== 'loading' && earsState !== 'off'")
     ok("the speech model starts in the page", page.evaluate("earsState") == "ready", errors)
@@ -48,6 +52,10 @@ with sync_playwright() as p:
         page.wait_for_timeout(60)
     print("filled in after (seconds):", {q: round(s, 1) for q, s in shown.items()}, "| phrases began at", [round(x, 1) for x in at])
     ok("answers fill in while he talks", set(shown) == set(want), table())
+    said = page.evaluate("said")
+    ok("the words show while he is still talking", any(t.startswith("I walked") and t.endswith("…") for t in said), said)
+    ok("and in full when he stops", any(t.endswith("minute pace.") for t in said), said)
+    ok("half a sentence is never taken for something unusual", page.evaluate("[...unusual]") == ["anything?"], page.evaluate("[...unusual]"))
     page.screenshot(path=SHOTS / "live1.png")
     while time.time() - t0 < at[6] - 1.0:
         page.wait_for_timeout(30)
@@ -66,6 +74,8 @@ with sync_playwright() as p:
     page.click("#finish")
     until("screen === 'home'")
     ok("the model is not blamed when nothing went wrong", page.evaluate("[localStorage.getItem('checkin-ears'), localStorage.getItem('checkin-ears-busy')]") == ["0", None])
+    page.evaluate("settings()")
+    ok("Settings tells how fast this phone is", "seconds" in page.inner_text("#speed"), page.evaluate("$('speed').textContent"))
     page.reload()
     until("earsState === 'ready'")
     ok("the model is kept, not downloaded again", sum(u.endswith("decoder.onnx") for u in asked) == 1, [u for u in asked if "ears" in u])

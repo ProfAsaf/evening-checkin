@@ -6,6 +6,9 @@ const STORE = 'checkin-ears-1';            // where the phone keeps the files af
 const FILES = { 'run.wasm': 14848852, 'encoder.onnx': 20513063, 'decoder.onnx': 42498870, 'words.json': 309552 };
 const post = (m) => self.postMessage(m);
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const bell = new MessageChannel(); let rung = null;          // like wait(0), but browsers slow that one down
+bell.port1.onmessage = () => rung();
+const breathe = () => new Promise((ok) => { rung = ok; bell.port2.postMessage(0); });
 
 /* ---------- loading ---------- */
 async function download(url, size, progress) {
@@ -46,7 +49,12 @@ async function load() {
   decoder = await ort.InferenceSession.create(new Uint8Array(await get('decoder.onnx')), how);
   words = JSON.parse(new TextDecoder().decode(await get('words.json')));
   past0 = decoder.inputNames.filter((n) => n.startsWith('past'));
+  busy = true;                                                  // one at a time: sound may already be coming in
   await transcribe(new Float32Array(16000));                    // the first run is slow, so it happens now
+  const t0 = performance.now();
+  await transcribe(new Float32Array(16000));
+  cost = (performance.now() - t0) / 1000 * 1.5;                 // speech has more words in it than silence
+  busy = false;
   post({ kind: 'ready' });
   work();                                                       // whatever was said while this was loading
 }
@@ -54,7 +62,8 @@ async function load() {
 /* ---------- sound to words ---------- */
 const empty = () => new ort.Tensor('float32', new Float32Array(0), [1, 8, 0, 52]);
 const long = (v) => new ort.Tensor('int64', BigInt64Array.from([BigInt(v)]), [1, 1]);
-async function transcribe(x) {
+/* old() says whether something newer is waiting; then this is dropped (null). */
+async function transcribe(x, old) {
   const heard = Object.values(await encoder.run({ input_values: new ort.Tensor('float32', x, [1, x.length]) }))[0];
   const past = Object.fromEntries(past0.map((n) => [n, empty()]));
   const out = [];
@@ -67,6 +76,8 @@ async function transcribe(x) {
     for (let i = 1; i < scores.length; i++) if (scores[i] > scores[id]) id = i;
     if (id === 2) break;
     out.push(id);
+    await breathe();                                            // let new sound in between words
+    if (old && old()) return null;
     for (const k of past0) if (!n || !k.includes('.encoder.')) past[k] = r[k.replace('past_key_values', 'present')];
   }
   // a word said once sometimes comes out over and over
@@ -126,7 +137,7 @@ function to16k(x) {
 }
 
 /* ---------- cutting at pauses ---------- */
-const FRAME = 480, PAUSE = 20, QUICK = 12, KEEP = 9, MOST = 500;       // in frames of 0.03 s: 0.6 s of quiet ends a phrase, 15 s is the longest
+const FRAME = 480, PAUSE = 20, QUICK = 12, KEEP = 9, TAIL = 5, MOST = 500;       // in frames of 0.03 s: 0.6 s of quiet ends a phrase, KEEP of it stays with the phrase, after TAIL of it the words are worked out, 15 s is the longest
 let frame = new Float32Array(FRAME), fill = 0, levels = [], limit = 0.012, before = [], seg = null, ids = 0, target = { q: null, tap: 0 };
 let kept = new Map();                      // the last few minutes of phrases, so the page can play the person's own words back
 let pause = PAUSE;                         // shorter while waiting for "record", so that it starts sooner
@@ -155,7 +166,7 @@ function listen(f) {
     return;
   }
   seg.frames.push(f); seg.peaks.push(peak);
-  if (on) { seg.loud++; seg.quiet = 0; } else if (++seg.quiet >= pause) return close(seg.frames.length - pause + KEEP);
+  if (on) { seg.loud++; seg.quiet = 0; } else if (++seg.quiet >= pause) return close(end(seg));
   if (seg.frames.length >= MOST) {                          // talking without a pause: cut at the quietest moment lately
     let q = MOST - 100;
     for (let i = q; i < MOST - 5; i++) if (seg.peaks[i] < seg.peaks[q]) q = i;
@@ -167,25 +178,50 @@ function listen(f) {
 function close(n) {
   const s = seg; seg = null;
   if (!s) return;
-  jobs.push({ id: s.id, q: s.q, tap: s.tap, x: s.loud >= 4 ? join(s.frames.slice(0, n)) : null });     // shorter than a word: a click
+  if (n === undefined) n = s.frames.length;
+  jobs.push({ s, n, quick: pause === QUICK, real: s.loud >= 4 });                                      // shorter than that is a click, not a word
 }
+const end = (s) => s.frames.length - s.quiet + KEEP;
 function join(frames) { const x = new Float32Array(frames.length * FRAME); frames.forEach((f, i) => x.set(f, i * FRAME)); return x; }
+/* The first n pieces of a phrase. The last of them may still be on their way: the quiet so far then stands in for the rest of the quiet. */
+function sound(s, n) {
+  const have = join(s.frames.slice(0, n)), x = new Float32Array(n * FRAME), turn = 2 * FRAME;
+  x.set(have);
+  for (let i = have.length; i < x.length; i++) { const k = (i - have.length) % (2 * turn); x[i] = have[have.length - 1 - (k < turn ? k : 2 * turn - 1 - k)]; }
+  return x;
+}
+/* What to work out next. A finished phrase first. Then a phrase that has just gone quiet: most likely it is finished, so its answer can
+   show before the pause is long enough to be sure, and nothing is worked out twice. Then a look at a sentence still going on: all of it,
+   or, once that would take over 0.8 s, the last 3 s or more, which is only good for showing the words. With less it makes words up.
+   A slow phone skips what would take over 1 s. */
+function nextJob() {
+  if (jobs.length) return { ...jobs.shift(), final: true };
+  if (!seg || seg.loud < 4) return null;
+  const s = seg, n = end(s), all = s.frames.length, room = Math.max(100, Math.floor(0.8 / cost / 0.03)), took = Math.min(all, room) * 0.03 * cost, quick = pause === QUICK;
+  if (s.quiet >= TAIL) return s.seen && s.seen.n === n ? null : { s, n, quick, real: true };
+  if (quick || s.quiet > 2 || took > 1 || (all - s.tried) * 0.03 < Math.max(s.tried ? 0.5 : 0.8, 1.5 * took)) return null;
+  s.tried = all;
+  return { s, n: all, quick, real: true, mid: true, from: Math.max(0, all - room) };
+}
 async function work() {
   if (busy || !encoder || !words) return;
   busy = true;
   try {
-    for (;;) {
-      let job = jobs.shift(), final = true;
-      if (!job && seg && seg.frames.length - seg.tried >= 60 && seg.frames.length * 0.03 * cost < 1.2) {     // a long phrase: show what is there so far
-        seg.tried = seg.frames.length; final = false;
-        job = { id: seg.id, q: seg.q, tap: seg.tap, x: join(seg.frames) };
+    for (let job; (job = nextJob());) {
+      const { s, n, final } = job;
+      let got = !job.real ? { text: '', guess: null } : s.seen && s.seen.n === n ? s.seen : null;
+      if (!got) {
+        const x = job.mid ? join(s.frames.slice(job.from, n)) : sound(s, n), t0 = performance.now();
+        const old = () => jobs.length ? jobs[0].s !== s || jobs[0].n !== n : seg !== s || (s.quiet >= TAIL && end(s) !== n);
+        got = await transcribe(x, final ? null : old);
+        if (!got) continue;
+        cost = cost * 0.5 + 0.5 * (performance.now() - t0) / (x.length / 16);
+        if (!job.mid) { s.seen = { ...got, n }; s.tried = Math.max(s.tried, n); }
       }
-      if (!job) break;
-      const t0 = performance.now(), { text, guess } = job.x ? await transcribe(job.x) : { text: '', guess: null };
-      if (job.x) cost = cost * 0.5 + 0.5 * (performance.now() - t0) / (job.x.length / 16);
-      if (final && text) { kept.set(job.id, job.x); for (let n = [...kept.values()].reduce((a, x) => a + x.length, 0); n > 16000 * 240;) { const [id, x] = kept.entries().next().value; kept.delete(id); n -= x.length; } }
-      post({ kind: 'heard', id: job.id, q: job.q, tap: job.tap, text, guess, final, cost });
-      await wait(0);                                        // let new sound in
+      if (job.quick && pause !== QUICK) continue;           // said while waiting for "record", and the check-in has started since
+      if (final && got.text) { kept.set(s.id, sound(s, n)); for (let k = [...kept.values()].reduce((a, x) => a + x.length, 0); k > 16000 * 240;) { const [id, x] = kept.entries().next().value; kept.delete(id); k -= x.length; } }
+      post({ kind: 'heard', id: s.id, q: s.q, tap: s.tap, text: got.text, guess: got.guess, final: !!final, mid: !final && (job.mid || (seg === s && s.quiet < TAIL)), part: job.from > 0, cost });       // mid: he is still talking
+      await breathe();                                      // let new sound in
     }
   } catch (e) { post({ kind: 'failed', why: String(e && e.message || e) }); }
   busy = false;

@@ -43,10 +43,14 @@ button:disabled{opacity:.5}
 #questions .ok b{font-size:27px;font-weight:700;color:var(--good)}
 #questions .unsure b{font-size:25px;font-weight:700;color:var(--lamp)}
 #questions .long b{font-size:21px}
+#questions .soon b{opacity:.65}
 #questions .now b{font-weight:700;color:var(--ink)}
-.listening{display:flex;align-items:center;gap:16px;min-height:48px;font-size:26px;font-weight:600}
+.listening{display:flex;align-items:center;gap:16px;min-height:56px;font-size:26px;font-weight:600}
 .listening p{color:var(--muted)}
 .listening.on p{color:var(--lamp)}
+.listening #words{display:none;color:var(--ink);font-size:24px;line-height:1.15;letter-spacing:-.01em}
+.talking .listening #words{display:block}
+.talking #micText{display:none}
 #meter{display:flex;align-items:center;gap:6px;height:46px;flex:none}
 #meter i{width:9px;height:46px;border-radius:5px;background:var(--lamp);transform:scaleY(.18)}
 #meter.off i{background:var(--line)}
@@ -75,7 +79,8 @@ button:disabled{opacity:.5}
   #ask.paused #questions b{-webkit-line-clamp:1}
   .main{min-height:84px;font-size:36px}
   .second{min-height:60px;font-size:25px}
-  .listening{min-height:42px;font-size:24px}
+  .listening{min-height:51px;font-size:24px}
+  .listening #words{font-size:22px}
   .done{gap:12px}
   .done svg{width:92px;height:92px}
   .done h1{font-size:38px}
