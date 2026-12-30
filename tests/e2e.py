@@ -81,6 +81,7 @@ with sync_playwright() as p:
     until("!voice.paused && rows.fatigue.classList.contains('now')")
     page.screenshot(path=SHOTS / "2_asking.png")
     ok("questions are read aloud the first time", page.inner_text("#micText") == "Asking…" and page.inner_text("#finish") == "Skip")
+    page.click("#finish")
     until("phase === 'listening'")
     page.wait_for_timeout(1500)
     ok("the screen is kept awake", page.evaluate("!!(wake && !wake.released)"))
@@ -129,7 +130,7 @@ with sync_playwright() as p:
     page.click("#messageMain")
     until("phase === 'listening'")
     page.wait_for_timeout(1500)
-    page.evaluate("analyser = { getByteTimeDomainData: (a) => a.fill(128) }; 0")
+    page.evaluate("analyser = { getByteTimeDomainData: (a) => a.fill(128) }; clip.peak = 0.5; 0")        # he spoke, then it went quiet
     page.clock.fast_forward(60000)
     page.wait_for_timeout(200)
     still = page.evaluate("phase")

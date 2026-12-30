@@ -3,7 +3,7 @@
    Only the private key (on the receiver's PC) can open it. */
 'use strict';
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 4;
+const APP_VERSION = 5;
 
 const QUESTIONS = [                        // in the order understand.js expects bare answers; hint = what to say, cue = when voice/questions.mp3 asks it
   { q: 'breathing', name: 'Breathing', hint: '0 to 10', cue: 0 },
@@ -143,6 +143,7 @@ async function connectFromLink() {
 let screen = '';
 function show(id) {
   screen = id;
+  if (waiting && !canStart()) stopWaiting();
   document.querySelectorAll('.screen').forEach((s) => { s.hidden = s.id !== id; });
   window.scrollTo(0, 0);
 }
@@ -162,15 +163,21 @@ function wakeUp() {
   // nobody touches the screen while talking, so without this the phone would lock itself and stop the recording
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { if (phase === 'idle') w.release(); else wake = w; }, () => {});
 }
-async function openMic() {
+let opening = null;
+const openMic = () => opening || (opening = reallyOpenMic().finally(() => { opening = null; }));
+async function reallyOpenMic() {
+  const open = stream && stream.getAudioTracks()[0];
+  if (open && open.readyState === 'live' && !open.muted && micNode) { ears.postMessage({ kind: 'start', rate: audioCtx.sampleRate }); return; }      // already listening for "record"
   closeMic();
   if (!navigator.mediaDevices || !window.MediaRecorder) throw Object.assign(new Error('no recorder'), { name: 'NotSupportedError' });
   // plain sound, without the phone-call clean-up, which can swallow quiet or breathy speech
   const s = stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
-  const t = s.getAudioTracks()[0], stopped = () => { if (stream === s) pause(); };
+  const t = s.getAudioTracks()[0], stopped = () => { if (stream === s) { stopWaiting(); pause(); } };
   t.addEventListener('ended', stopped);
   t.addEventListener('mute', () => setTimeout(() => { if (t.muted) stopped(); }, 1500));
   try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state !== 'running') await Promise.race([audioCtx.resume(), new Promise((ok) => setTimeout(ok, 1500))]);     // allowed without a tap while the microphone is on
     analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
     const source = audioCtx.createMediaStreamSource(s);
     source.connect(analyser);
@@ -207,6 +214,7 @@ function tick() {
   if (screen !== 'ask') return;
   let peak = 0;
   const now = performance.now();
+  if (talking) lastSound = now;
   if (phase === 'listening' && clip) {
     if (analyser) {
       analyser.getByteTimeDomainData(samples);
@@ -235,10 +243,18 @@ function startEars() {
   ears.onerror = (e) => { e.preventDefault(); stopEars('failed'); };
   ears.onmessage = ({ data: m }) => {
     if (m.kind === 'progress') getting(`Getting live answers ready: ${Math.floor(m.part * 100)}%`);
-    if (m.kind === 'ready') { earsState = 'ready'; busy(false); getting(''); if (screen === 'settings') settings(); }
+    if (m.kind === 'ready') { earsState = 'ready'; busy(false); getting(''); if (screen === 'settings') settings(); waitForRecord(); }
     if (m.kind === 'failed') stopEars('failed');
     if (m.kind === 'flushed' && flushed) flushed();
-    if (m.kind === 'heard' && phase !== 'idle') { if (m.text) heard.set(m.id, m); else heard.delete(m.id); work(); }
+    if (m.kind === 'sound' && ownWords.has(m.id)) ownWords.get(m.id)(m.x);
+    const answering = !waiting && ['listening', 'saving', 'paused'].includes(phase);
+    if (m.kind === 'heard' && !answering) ears.postMessage({ kind: 'forget', id: m.id });          // not part of a check-in
+    if (m.kind === 'heard' && waiting && m.final) startOr(m.text);
+    else if (m.kind === 'heard' && answering) {
+      if (m.text) heard.set(m.id, m); else heard.delete(m.id);
+      work();
+      if (m.final && phase === 'listening') obey(command(m.text));
+    }
   };
 }
 function stopEars(state) {
@@ -253,7 +269,7 @@ async function lendEars(source) {
   if (!audioCtx.earsReady) { await audioCtx.audioWorklet.addModule('mic.js'); audioCtx.earsReady = true; }
   ears.postMessage({ kind: 'start', rate: audioCtx.sampleRate });
   micNode = new AudioWorkletNode(audioCtx, 'mic', { numberOfInputs: 1, numberOfOutputs: 1 });
-  micNode.port.onmessage = (e) => { if (ears && phase === 'listening') ears.postMessage(e.data, [e.data.buffer]); };
+  micNode.port.onmessage = (e) => { if (ears && !talking && (phase === 'listening' || waiting)) ears.postMessage(e.data, [e.data.buffer]); };
   const mute = audioCtx.createGain(); mute.gain.value = 0;                     // must lead somewhere to run, but silently
   source.connect(micNode).connect(mute).connect(audioCtx.destination);
 }
@@ -262,12 +278,15 @@ function lastWords() {
   if (!ears || earsState !== 'ready' || !micNode) return Promise.resolve();
   return new Promise((ok) => { const t = setTimeout(ok, 5000); flushed = () => { clearTimeout(t); flushed = null; ok(); }; ears.postMessage({ kind: 'flush' }); });
 }
-const pieces = () => [...heard.values()].sort((a, b) => a.id - b.id).map((m) => ({ text: m.text, q: m.q, tap: m.tap, guess: m.guess }));
+const inOrder = () => [...heard.values()].sort((a, b) => a.id - b.id);
+const pieces = () => inOrder().map((m) => ({ text: m.text, q: m.q, tap: m.tap, guess: m.guess }));
 const settled = () => QUESTIONS.every(({ q }) => (answers[q] || earlier[q] || {}).ok);
 let next = null;
 function work() {
   const u = understand(pieces());
   answers = u.answers; next = u.next;
+  const ids = inOrder().map((m) => m.id);
+  for (const a of Object.values(answers)) a.ids = a.from.map((i) => ids[i]);
   if (redo && [...heard.values()].some((m) => m.tap === taps && m.final) && answers[redo] && answers[redo].ok) endRedo();
   paint();
 }
@@ -278,6 +297,7 @@ function mark(q) {
 }
 function again(q) {
   if (phase !== 'listening' || earsState !== 'ready') return;
+  hush();
   if (redo === q) endRedo(); else { redo = q; taps++; mark(q); waitRedo(); }
   lastSound = performance.now();
   paint();
@@ -298,13 +318,14 @@ function paint() {
 }
 
 /* ---------- reading the questions aloud, in a recorded voice: the first time, or every time if switched on in Settings ---------- */
-const everyTime = () => localStorage.getItem('checkin-aloud') === 'every', HEARD = '3';       // raise HEARD when the questions change, so new ones are read once
+const everyTime = () => localStorage.getItem('checkin-aloud') === 'every', HEARD = '4', TIPS = 17;       // raise HEARD when the questions change, so new ones are read once
 let quiet = null;
 const voice = new Audio();
 // loaded whole, because Safari cannot play sound that a service worker hands over piece by piece
 fetch('voice/questions.mp3').then((r) => (r.ok ? r.blob() : null)).then((b) => { if (b) voice.src = URL.createObjectURL(b); }, () => {});
 async function sayAll() {
-  if (!voice.src || !(everyTime() || localStorage.getItem('checkin-heard') !== HEARD)) return;
+  const first = localStorage.getItem('checkin-heard') !== HEARD;
+  if (!voice.src || !(everyTime() || first)) return;
   let timer;
   await new Promise((ok) => {
     let moved = Date.now(), at = -1;
@@ -313,13 +334,109 @@ async function sayAll() {
     voice.play().catch(ok);
     timer = setInterval(() => {
       if (voice.currentTime !== at) { at = voice.currentTime; moved = Date.now(); } else if (Date.now() - moved > 3000) ok();     // stuck: carry on in silence
-      const n = QUESTIONS.filter((x) => x.cue <= at + 0.1).length - 1;
+      const tips = at + 0.1 >= TIPS, n = tips ? -1 : QUESTIONS.filter((x) => x.cue <= at + 0.1).length - 1;
+      if (tips && !first) ok();                             // how to use it is said only once
       QUESTIONS.forEach(({ q }, i) => rows[q].classList.toggle('now', i === n));
     }, 100);
   });
   clearInterval(timer); voice.pause(); quiet = null;
   if (phase === 'asking') localStorage.setItem('checkin-heard', HEARD);
 }
+
+/* ---------- talking back: recorded replies, and the person's own words. Nothing said here is taken for an answer ---------- */
+let talking = null, replies = null, replyBytes = null;
+const replySound = new Map(), ownWords = new Map();
+fetch('voice/replies.json').then((r) => r.json()).then(async (list) => { replyBytes = await (await fetch('voice/replies.bin')).arrayBuffer(); replies = list; }).catch(() => {});
+async function soundOf(x) {
+  if (typeof x === 'object') {                             // his own words, kept only in this phone's memory
+    const parts = await Promise.all(x.ids.slice(-2).map((id) => new Promise((ok) => { ownWords.set(id, ok); setTimeout(ok, 1000, null); ears.postMessage({ kind: 'sound', id }); }).finally(() => ownWords.delete(id))));
+    const good = parts.filter((p) => p && p.length < 16000 * 9);
+    if (!good.length) return soundOf('noted');
+    const all = new Float32Array(good.reduce((a, p) => a + p.length, 0));
+    good.reduce((at, p) => { all.set(p, at); return at + p.length; }, 0);
+    const top = all.reduce((a, v) => Math.max(a, Math.abs(v)), 0.01), b = audioCtx.createBuffer(1, all.length, 16000);
+    b.copyToChannel(all.map((v) => v / top * 0.8), 0);
+    return b;
+  }
+  if (x === 'tone') {                                       // two soft notes: your turn
+    const r = audioCtx.sampleRate, b = audioCtx.createBuffer(1, Math.round(r * 0.3), r), d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) { const t = i / r, u = t < 0.13 ? t : t - 0.13; d[i] = 0.3 * Math.sin(2 * Math.PI * (t < 0.13 ? 660 : 880) * t) * Math.min(1, u * 100) * Math.exp(-u * 14); }
+    return b;
+  }
+  if (!replySound.has(x)) { const [at, n] = replies[x]; replySound.set(x, await audioCtx.decodeAudioData(replyBytes.slice(at, at + n))); }
+  return replySound.get(x);
+}
+function hush() { if (talking) talking.stop(); }
+async function talk(list) {
+  hush();
+  if (!audioCtx || audioCtx.state !== 'running' || (!replies && list.some((x) => x !== 'tone'))) return;
+  let stop, now = null;
+  const stopped = new Promise((ok) => { stop = ok; }), me = talking = { stop: () => { me.off = true; if (now) try { now.stop(); } catch (e) { /* already over */ } stop(); } };
+  aside('phone');
+  try {
+    const sounds = await Promise.all(list.map(soundOf));
+    for (const b of sounds) {
+      if (me.off) break;
+      now = audioCtx.createBufferSource(); now.buffer = b; now.connect(audioCtx.destination);
+      const over = new Promise((ok) => { now.onended = ok; setTimeout(ok, b.duration * 1000 + 1000); });
+      now.start();
+      await Promise.race([over, stopped]);
+    }
+    if (!me.off) await new Promise((ok) => setTimeout(ok, 150));                                    // let the room go quiet
+  } catch (e) { /* a missing sound must not stop a check-in */ }
+  if (talking === me) talking = null;
+  aside(redo);
+  lastSound = performance.now();
+}
+/* Marks a stretch of the recording as the page talking, so the PC skips it too. */
+function aside(q) {
+  if (clip) clip.marks.push({ at: Math.round((performance.now() - clip.t0) / 10) / 100, q, tap: q && q !== 'phone' ? taps : 0 });
+  if (ears && q !== 'phone') ears.postMessage({ kind: 'mark', q, tap: q ? taps : 0 });
+}
+const known = () => Object.assign({}, earlier, answers), order = () => QUESTIONS.map((x) => x.q);
+async function obey(c) {
+  if (!c) return;
+  if (redo) endRedo();
+  if (c.do === 'done') return finish();
+  if (c.do === 'left') await talk([...sayLeft(order(), known(), replies || {}), 'tone']);
+  if (c.do === 'read') await talk([...sayBack(order(), known(), replies || {}), 'tone']);
+  if (c.do === 'help') await talk(['help', 'tone']);
+  if (c.do === 'change') { await talk([c.q, 'go ahead', 'tone']); if (phase === 'listening' && redo !== c.q) again(c.q); }
+}
+
+/* ---------- starting by voice: while the first screen says so, the microphone listens for "record". Nothing is kept ---------- */
+const byVoice = () => localStorage.getItem('checkin-voice') !== 'off', WAIT = 90;       // seconds, then the microphone goes off
+let waiting = null, invited = false, retry = false;
+const canStart = () => phase === 'paused' ? screen === 'ask' : phase === 'idle' && (screen === 'home' || (screen === 'message' && retry));
+async function waitForRecord() {
+  if (waiting || !byVoice() || earsState !== 'ready' || document.hidden || !canStart()) return;
+  const me = waiting = {};
+  try {
+    if ((await navigator.permissions.query({ name: 'microphone' })).state !== 'granted') throw new Error('would have to ask');      // never surprise him with a question
+    await openMic();
+    if (!micNode || audioCtx.state !== 'running') throw new Error('no sound yet');
+  } catch (e) { if (waiting === me) stopWaiting(); return; }
+  if (waiting !== me) { if (!waiting && canStart()) closeMic(); return; }
+  me.timer = setTimeout(stopWaiting, WAIT * 1000);
+  $('sayStart').textContent = 'or say “record”';
+  const again = phase === 'paused' ? 'keep going' : invited ? null : 'ready';
+  invited = true;
+  if (again) await talk([again]);
+}
+function stopWaiting() {
+  if (!waiting) return;
+  clearTimeout(waiting.timer); waiting = null; $('sayStart').textContent = '';
+  if (phase === 'idle' || phase === 'paused') { hush(); closeMic(); }
+}
+function startOr(text) {
+  const told = command(text);
+  if (phase === 'paused' && told && told.do === 'done') { stopWaiting(); finish(); } else if (starts(text)) { if (phase === 'paused') more(); else begin(); }
+}
+/* Goes from listening for "record" to a check-in without letting go of the microphone. */
+function handOver() { hush(); if (waiting) { clearTimeout(waiting.timer); waiting = null; $('sayStart').textContent = ''; } }
+function more() { if (phase === 'paused') { handOver(); wakeUp(); listen(); } }
+/* A last word before the microphone closes: on an iPhone set to silent, sound may only play while it is open. */
+function sayAndClose(what) { talk([what]).finally(() => { if ((phase === 'idle' || phase === 'paused') && !waiting && !opening) closeMic(); }); }
 
 /* ---------- the check-in ----------
    idle -> asking -> starting -> listening <-> paused -> saving -> idle */
@@ -339,6 +456,7 @@ function setPhase(p) {
 }
 async function begin() {
   if (phase !== 'idle') return;
+  handOver(); retry = false;
   if (earlierDay !== day) { earlier = {}; earlierDay = day; }
   entry = newEntry(day); clips = []; heard = new Map(); answers = {}; next = 'breathing'; redo = null;
   setPhase('asking'); wakeUp(); show('ask');
@@ -357,30 +475,37 @@ async function listen() {
   }
   lastSound = performance.now();
   setPhase('listening');
+  talk(['tone']);
 }
 /* A call or a locked screen stops the microphone: keep what was said, and let him finish or carry on. */
 async function pause() {
   if (phase === 'asking') { entry = null; if (quiet) quiet(); setPhase('idle'); return home(); }
   if (phase !== 'listening') return;
+  hush();
   setPhase('saving');
   endRedo();
   await stopClip(); closeMic();
   if (ears) ears.postMessage({ kind: 'flush' });           // the last words may still come in
   try { if (clips.length) await save('partial'); } catch (e) { /* tried again at Done */ }
   setPhase('paused');
+  if (!document.hidden) waitForRecord();
 }
 async function finish() {
   if (phase !== 'listening' && phase !== 'paused') return;
-  endRedo();
+  handOver(); endRedo();
   setPhase('saving');
-  await Promise.all([stopClip(), lastWords()]); closeMic();
+  await Promise.all([stopClip(), lastWords()]);
   if (!clips.length || clips.every((c) => c.peak !== null && c.peak < 0.02)) {
     if (entry.rev) await store('readwrite', (s) => s.delete(entry.id)).catch(() => {});
-    entry = null; setPhase('idle');
-    return message('I did not hear you', 'Make sure nothing covers the bottom of the phone.', 'Try again', begin);
+    entry = null; setPhase('idle'); retry = true;
+    message('I did not hear you', 'Make sure nothing covers the bottom of the phone.', 'Try again', begin);
+    await talk(['not heard']);
+    await waitForRecord();
+    if (!waiting && phase === 'idle') closeMic();
+    return;
   }
   try { await save('complete'); } catch (e) {
-    setPhase('paused');
+    setPhase('paused'); sayAndClose('not saved');
     return message('It could not be saved', 'The phone may be out of space. Free some up, then try again. Leave this page open.', 'Try again', () => { show('ask'); finish(); });
   }
   const saved = entry.day;
@@ -388,12 +513,14 @@ async function finish() {
   if (earsState === 'ready' && heard.size) localStorage.setItem(EARS, '0');      // a whole check-in went well
   entry = null; clips = []; setPhase('idle');
   home(saved);
+  sayAndClose('saved');
 }
 
 /* ---------- home ---------- */
 async function home(justSaved) {
   if (!window.CHECKIN_PUBLIC_KEY) return message('Not set up yet', 'The person who set up this page still needs to add their key.');
   let kept;
+  retry = false;
   try { kept = await allRows(); } catch (e) { return message('This page cannot save here', 'Open it in a normal Safari tab, not a private one.'); }
   day = whichDay(kept);
   const mine = kept.filter((r) => r.day === day), late = day !== today() && new Date().getHours() >= 4;
@@ -406,6 +533,7 @@ async function home(justSaved) {
   show('home');
   sendAndTell();
   startEars();
+  if (!justSaved) waitForRecord();
 }
 
 /* ---------- settings ---------- */
@@ -415,6 +543,7 @@ async function settings(note) {
   copy = rows.length ? new File([fileText(rows)], `checkin-${today()}.txt`, { type: 'text/plain' }) : null;
   $('sending').textContent = on ? 'On' : 'Not set up';
   $('aloud').checked = everyTime(); $('live').checked = localStorage.getItem(EARS) !== 'off' && earsState !== 'failed';
+  $('byVoice').checked = byVoice();
   $('byHand').disabled = !copy; $('disconnect').hidden = !on;
   $('disconnect').textContent = 'Turn off automatic sending'; $('wipe').textContent = 'Delete everything on this phone';
   $('settingsNote').textContent = note || ''; armed = null;
@@ -434,12 +563,13 @@ for (const { q, name } of QUESTIONS) {
 }
 $('start').onclick = begin;
 $('finish').onclick = () => { if (phase === 'asking') { if (quiet) quiet(); } else finish(); };
-$('more').onclick = () => { if (phase === 'paused') { wakeUp(); listen(); } };
+$('more').onclick = more;
 $('messageBack').onclick = () => (phase === 'paused' ? show('ask') : home());
 $('openSettings').onclick = () => settings();
 $('closeSettings').onclick = () => home();
 $('aloud').onchange = () => localStorage.setItem('checkin-aloud', $('aloud').checked ? 'every' : 'first');
 $('live').onchange = () => { stopEars('off'); localStorage.setItem(EARS, $('live').checked ? '0' : 'off'); startEars(); };
+$('byVoice').onchange = () => localStorage.setItem('checkin-voice', $('byVoice').checked ? 'on' : 'off');
 $('byHand').onclick = async () => {
   try {
     if (navigator.canShare && navigator.canShare({ files: [copy] })) return await navigator.share({ files: [copy] });
@@ -452,8 +582,8 @@ $('wipe').onclick = async () => {
   const unsent = (await allRows()).filter((r) => !r.sentAt).length;
   twice('wipe', unsent ? `${unsent} not sent yet will be lost for good.` : 'Everything has been sent already.', async () => { await store('readwrite', (s) => s.clear()); earlier = {}; return 'Everything on this phone is deleted.'; });
 };
-document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); else if (screen === 'home') home(); });
-window.addEventListener('pagehide', () => { busy(false); pause(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { stopWaiting(); pause(); } else if (screen === 'home') home(); else waitForRecord(); });
+window.addEventListener('pagehide', () => { busy(false); stopWaiting(); pause(); });
 window.addEventListener('online', () => { if (screen === 'home') sendAndTell(); });
 window.addEventListener('hashchange', () => { if (phase === 'idle') connectFromLink(); });
 

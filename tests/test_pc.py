@@ -137,6 +137,18 @@ def test_tapped_parts_are_transcribed_separately(tmp_path, monkeypatch):
     assert seen == [("a", [{"at": 5.0, "q": "breathing", "tap": 1}])] and c.transcribe(None) == 0
 
 
+def test_the_phones_own_voice_is_not_transcribed(monkeypatch):
+    import types
+    import numpy as np
+    word = lambda x: types.SimpleNamespace(word=f" {int(x[0])}-{int(x[-1]) + 1}", start=0.0, end=0.5)              # "hears" which seconds it was given
+    model = types.SimpleNamespace(transcribe=lambda x, **k: ([types.SimpleNamespace(words=[word(x)], avg_logprob=0, no_speech_prob=0)], None))
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=lambda *a, **k: model))
+    monkeypatch.setattr(c, "read_medicines", dict)
+    monkeypatch.setattr(c, "read_audio", lambda path: np.arange(20 * 16000) // 16000)
+    marks = [{"at": 0.0, "q": "phone", "tap": 0}, {"at": 1.0, "q": None, "tap": 0}, {"at": 6.0, "q": "phone", "tap": 0}, {"at": 9.0, "q": "breathing", "tap": 1}, {"at": 12.0, "q": "phone", "tap": 0}]
+    assert c.whisper()("x", marks)["pieces"] == [{"text": "1-6", "q": None, "tap": 0}, {"text": "9-12", "q": "breathing", "tap": 1}]
+
+
 def test_connect_gives_the_phone_a_write_only_key(tmp_path, monkeypatch):
     pytest.importorskip("segno")
     home, box = tmp_path / "home", tmp_path / "box"

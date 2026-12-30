@@ -271,6 +271,8 @@ def whisper():
     def go(path, marks=()):
         audio, pieces, unsure = read_audio(path), [], False
         for here, after in zip([{"at": 0, "q": None, "tap": 0}, *marks], [*marks, None]):
+            if here["q"] == "phone":                        # the page was talking, not the person
+                continue
             phrases, bad = hear(audio[int(here["at"] * 16000):int(after["at"] * 16000) if after else None])
             pieces += [{"text": x, "q": here["q"], "tap": here["tap"]} for x in phrases]
             unsure |= bad

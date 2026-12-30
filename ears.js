@@ -127,6 +127,7 @@ function to16k(x) {
 /* ---------- cutting at pauses ---------- */
 const FRAME = 480, PAUSE = 20, KEEP = 9, MOST = 500;       // in frames of 0.03 s: 0.6 s of quiet ends a phrase, 15 s is the longest
 let frame = new Float32Array(FRAME), fill = 0, levels = [], limit = 0.012, before = [], seg = null, ids = 0, target = { q: null, tap: 0 };
+let kept = new Map();                      // the last few minutes of phrases, so the page can play the person's own words back
 let jobs = [], busy = false, cost = 1, flushing = false;
 function start(rate) { setRate(rate); target = { q: null, tap: 0 }; fill = 0; levels = []; limit = 0.012; before = []; seg = null; jobs = []; flushing = false; }
 function hear(x) {
@@ -180,6 +181,7 @@ async function work() {
       if (!job) break;
       const t0 = performance.now(), { text, guess } = job.x ? await transcribe(job.x) : { text: '', guess: null };
       if (job.x) cost = cost * 0.5 + 0.5 * (performance.now() - t0) / (job.x.length / 16);
+      if (final && text) { kept.set(job.id, job.x); for (let n = [...kept.values()].reduce((a, x) => a + x.length, 0); n > 16000 * 240;) { const [id, x] = kept.entries().next().value; kept.delete(id); n -= x.length; } }
       post({ kind: 'heard', id: job.id, q: job.q, tap: job.tap, text, guess, final, cost });
       await wait(0);                                        // let new sound in
     }
@@ -191,6 +193,8 @@ self.onmessage = ({ data }) => {
   if (data instanceof Float32Array) return hear(data);
   if (data.kind === 'start') start(data.rate);
   if (data.kind === 'mark') { close(); target = { q: data.q, tap: data.tap }; work(); }
+  if (data.kind === 'sound') post({ kind: 'sound', id: data.id, x: kept.get(data.id) || null });
+  if (data.kind === 'forget') kept.delete(data.id);
   if (data.kind === 'flush') { close(); flushing = true; work(); }
 };
 load().catch((e) => post({ kind: 'failed', why: String(e && e.message || e) }));

@@ -61,10 +61,10 @@ def serve():
     return srv, f"http://localhost:{srv.server_port}/"
 
 
-def chrome(p, wav, **more):
+def chrome(p, wav, flags=(), **more):
     return p.chromium.launch_persistent_context(
         str(WORK / "profile"), channel="chrome", headless=True, viewport={"width": 375, "height": 553}, device_scale_factor=2, color_scheme="dark", accept_downloads=True,
-        args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}%noloop"], **more)
+        args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}%noloop", *flags], **more)
 
 
 checks = []

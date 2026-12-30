@@ -52,6 +52,8 @@ button:disabled{opacity:.5}
 
 .middle{flex:1;display:flex;flex-direction:column;justify-content:center}
 .lead{margin-top:16px;font-size:25px;line-height:1.35}
+.list ul{margin:0;padding-left:22px}
+.list li{margin:6px 0}
 .row{display:flex;justify-content:space-between;align-items:center;gap:16px;width:100%;min-height:64px;border-bottom:1px solid var(--line);text-align:left}
 .row input{width:30px;height:30px;accent-color:var(--lamp);flex:none}
 .danger{color:var(--danger)}

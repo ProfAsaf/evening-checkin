@@ -1,7 +1,9 @@
 // What people say -> what the screen shows. Run: node --test tests/understand.test.js
 const test = require('node:test');
 const assert = require('node:assert');
-const { understand } = require('../understand.js');
+const { understand, command, starts, ORDER } = require('../understand.js');
+const { sayLeft, sayBack } = require('../talk.js');
+const replies = require('../voice/replies.json');
 const show = (said) => {
   const r = understand((Array.isArray(said) ? said : [said]).map((x) => (typeof x === 'string' ? { text: x } : x))).answers;
   return Object.fromEntries(Object.entries(r).map(([q, a]) => [q, (a.ok ? '' : '~') + a.show]));      // ~ means still asking
@@ -78,6 +80,17 @@ const cases = [
   [[{ text: 'Vixen.', guess: null }, 'Six.', 'Seven.'], { breathing: '6', fatigue: '7' }],
   ['Pretty bad.', { breathing: '~What number?' }],
   [['Breathing 5.', 'Tired 6.', { text: 'For,', q: 'breathing', tap: 1 }], { breathing: '4', fatigue: '6' }],
+  // corrections by name, and yes or no in front of an answer to another question
+  [['Oxygen was 94.', 'No, my oxygen was 96.'], { oxygen: '96%' }],
+  [['Oxygen was 94.', 'Change my oxygen to 96.'], { oxygen: '96%' }],
+  [['I slept badly.', 'Actually, I slept fine.'], { sleep: 'No trouble' }],
+  [['No, I slept fine.'], { sleep: 'No trouble' }],
+  [['No exercise.', 'No trouble sleeping.', 'No medicine changes.'], { exercise: 'None', sleep: 'No trouble', medicines: 'No change' }],
+  [['Yes, I slept badly.'], { sleep: 'Trouble' }],
+  // commands are not answers
+  [['Breathing six.', 'Anything else?', 'Tired, four.', 'Read it back.', "I'm done."], { breathing: '6', fatigue: '4' }],
+  [['Breathing six. Tired four. Same medicines. No exercise. Oxygen 94. Slept fine. Anything else?'], { breathing: '6', fatigue: '4', medicines: 'No change', exercise: 'None', oxygen: '94%', sleep: 'No trouble' }],
+  [['Slept fine.', 'Nothing else. Done.'], { sleep: 'No trouble', other: 'Nothing' }],
   // wording
   ['Eight for breathing and nine for tiredness.', { breathing: '8', fatigue: '9' }],
   ["I didn't miss any pills.", { medicines: 'No change' }],
@@ -125,3 +138,35 @@ for (const [said, breathing, fatigue, meds] of talk) test(said.slice(0, 90), () 
   assert.deepStrictEqual([v('breathing'), v('fatigue'), v('medicines')], [breathing, fatigue, meds || null], JSON.stringify(a));
 });
 for (const [said, want] of cases) test(JSON.stringify(said).slice(0, 90), () => assert.deepStrictEqual(show(said), want));
+
+// commands, as the phone's speech model wrote them for fourteen made-up voices
+const orders = { left: ['Anything else?', 'Anything else', 'Anything else, sir?', "What's left?", "What's left? What's", 'What left?', 'OK, what else?', 'Slept fine. Anything else?', 'Is that everything?'],
+  read: ['Read it back', 'Read it back.', 'Read it back. Read it back.', 'Read it back read it back read it back read it back', 'Can you read it back, please?', 'Read my answers back.', 'What do you have?'],
+  done: ['Done.', "I'm done", 'I am done.', 'Done done done done done done', 'Done it.', "Nope, I'm done.", 'Okay, done.'], help: ['What can I say?', 'Help.'] };
+for (const [want, says] of Object.entries(orders)) for (const t of says) test(`${want}: ${t}`, () => assert.strictEqual((command(t) || {}).do, want));
+for (const t of ['Nothing else.', 'I took an extra pill.', 'I walked and I was done in ten minutes.', 'Anything else? No.', 'I had a headache.', 'No change.', "That's it.", 'I stopped my prednisone.', 'I changed my breathing exercises.', ''])
+  test(`not a command: ${t}`, () => assert.strictEqual(command(t), null));
+test('change', () => { for (const [t, q] of [['Change breathing', 'breathing'], ['Change my oxygen,', 'oxygen'], ['Fix my medicines.', 'medicines'], ['Redo tiredness', 'fatigue']]) assert.deepStrictEqual([command(t).do, command(t).q], ['change', q]); });
+test('record starts it', () => {
+  for (const t of ['Record.', 'Record record', 'Record record record record record record', 'Record,', 'Start recording.', 'Start recording start recording start', 'Okay, record.', 'Check-in.', 'Go.', 'Keep going.']) assert.ok(starts(t), t);
+  for (const t of ['', 'You', 'Thank you.', 'I broke a record today.', 'They keep records.', 'What time is it?', 'Good evening.']) assert.ok(!starts(t), t);
+});
+
+// what is said out loud: every part must exist as a recording
+const spoken = (list) => list.map((x) => { if (typeof x === 'object') return `<own words ${x.ids}>`; assert.ok(replies[x], `no recording of "${x}"`); return x; }).join(' ');
+const hear = (said) => { const a = understand(said.map((text) => ({ text }))).answers; for (const x of Object.values(a)) x.ids = x.from; return a; };
+test('read back', () => {
+  const a = hear(['Breathing six and a half.', 'Tired, five or six.', 'I took an extra albuterol.', 'Walked 30 minutes at a 20 minute pace.', 'Oxygen 91, then 95.', 'Slept badly, five hours.', 'It was smoky.']);
+  assert.strictEqual(spoken(sayBack(ORDER, a, replies)), 'have breathing 6.5 fatigue 5 or 6 medicines you said <own words 2> exercise 30 minutes 20 per mile oxygen 91 to 95 percent sleep trouble 5 hours other you said <own words 6>');
+  assert.strictEqual(spoken(sayLeft(ORDER, a, replies)), 'left fatigue 5 or 6');
+  const b = hear(['4', '7', 'Same', 'I walked for 100 minutes, slowly', "Didn't check", 'Slept fine', 'Nothing']);
+  assert.strictEqual(spoken(sayBack(ORDER, b, replies)), 'have breathing 4 fatigue 7 medicines no change exercise 1 hours and 40 minutes easy oxygen not checked sleep no trouble other nothing right');
+  assert.strictEqual(spoken(sayLeft(ORDER, b, replies)), 'all');
+  assert.strictEqual(spoken(sayLeft(ORDER, hear(['Breathing 4', 'I walked for 20 minutes']), replies)), 'left fatigue medicines exercise what pace oxygen sleep and other');
+  assert.strictEqual(spoken(sayBack(ORDER, {}, replies)), 'nothing yet');
+});
+test('every number and unit can be said', () => {
+  for (let n = 0; n <= 10; n += 0.1) spoken(sayBack(ORDER, { breathing: { ok: true, value: Math.round(n * 10) / 10 } }, replies));
+  for (let n = 50; n <= 100; n++) spoken(sayBack(ORDER, { oxygen: { ok: true, checked: true, low: n, high: n } }, replies));
+  for (let n = 1; n <= 600; n++) for (const how of ['18.5 min/mile', '4 min/mile', '90 min/mile', '2.7 mph', '3 mph', '1 mile', '7.3 miles']) spoken(sayBack(ORDER, { exercise: { ok: true, value: true, minutes: n, show: `x, ${how}` } }, replies));
+});

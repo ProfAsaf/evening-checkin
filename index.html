@@ -23,7 +23,7 @@
     <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46"/><path d="M29 52l15 15 28-32"/></svg>
     <h1 id="doneTitle"></h1>
   </div>
-  <button id="start" class="go"><span id="startText"></span><span id="startDay" class="sub"></span></button>
+  <button id="start" class="go"><span id="startText"></span><span id="startDay" class="sub"></span><span id="sayStart" class="sub"></span></button>
   <p id="note" role="status"></p>
   <p id="getting"></p>
 </main>
@@ -50,18 +50,28 @@
     <p class="row"><span>Automatic sending</span><strong id="sending"></strong></p>
     <label class="row"><span>Read the questions aloud every time</span><input id="aloud" type="checkbox"></label>
     <label class="row"><span>Show the answers while talking</span><input id="live" type="checkbox"></label>
+    <label class="row"><span>Start by saying “record”</span><input id="byVoice" type="checkbox"></label>
     <button id="byHand" class="row">Send a copy by hand</button>
     <button id="disconnect" class="row">Turn off automatic sending</button>
     <button id="wipe" class="row danger">Delete everything on this phone</button>
     <p id="settingsNote" role="status"></p>
+    <h2>Things you can say</h2>
+    <ul>
+      <li><b>Record</b> starts a check-in, when the first screen says so.</li>
+      <li><b>Anything else?</b> says what is still to answer.</li>
+      <li><b>Read it back</b> says your answers.</li>
+      <li><b>Change breathing</b> (or any other) asks that one again.</li>
+      <li><b>Done</b> saves and finishes.</li>
+    </ul>
     <h2>Where your voice goes</h2>
     <p>Each recording is locked (encrypted) on this phone before it is saved or sent. Only the person holding the key can open it. With automatic sending on, the locked recording goes to that person's private Dropbox folder. Dropbox cannot listen to it, and this phone can add to that folder but cannot open what is in it.</p>
-    <p>The answers on the screen are worked out on this phone. No speech service hears your voice.</p>
+    <p>The answers on the screen are worked out on this phone. No speech service hears your voice. While the first screen says “or say record”, the microphone is on, for up to a minute and a half. Nothing is kept until the check-in starts.</p>
   </div>
 </main>
 
 <script src="config.js"></script>
 <script src="understand.js"></script>
+<script src="talk.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

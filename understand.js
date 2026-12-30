@@ -165,8 +165,38 @@ function fits(q, t, strong) {
   return !strong;
 }
 
+/* ---------- things said to the page itself, not answers ---------- */
+const clean = (s) => s.toLowerCase().replace(/\u2019/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
+  .replace(/^(.{3,}?)(?: \1)+(?: \S+){0,2}$/, '$1').replace(/^((\S+) .+) \2$/, '$1')                                              // a small speech model sometimes repeats itself
+  .replace(/^(?:(?:okay|ok|um|uh|so|and|now|please|hey|can you|could you|would you) )+(?=\S)/, '').replace(/ (?:please|now|to me|sir)$/, '');
+const NAMES = { breathing: 'breathing', tiredness: 'fatigue', fatigue: 'fatigue', tired: 'fatigue', medicines: 'medicines', medicine: 'medicines', medications: 'medicines', medication: 'medicines', meds: 'medicines', pills: 'medicines',
+  exercise: 'exercise', walk: 'exercise', pace: 'exercise', oxygen: 'oxygen', sleep: 'sleep', sleeping: 'sleep', 'anything else': 'other', unusual: 'other' };
+const CHANGE = new RegExp(`^(?:change|redo|re do|fix|correct)(?: my| the)? (${Object.keys(NAMES).join('|')})(?: again| answer)?$`);
+const COMMANDS = [
+  ['done', /^(?:i'm |i am |we're |all )?(?:done|finished)$|^(?:done it|finish|save|save it|stop|stop recording|end recording)$/],
+  ['left', /^(?:is there )?(?:anything|what) else(?: is)?(?: left| remaining)?$|^(?:what's|what is|what|is there anything|anything) (?:left|remaining|missing)$|^what (?:remains|did i miss|am i missing|do i still need(?: to answer)?)$|^did i miss anything$|^am i done$|^is that (?:it|everything|all)$/],
+  ['read', /^(?:read|say|play|repeat) (?:it|that|them|this|those|all|everything|my answers?|the answers?)(?: all)?(?: back)?(?: again)?$|^read back$|^what (?:do you have|did i say|have you got|did you get)$/],
+  ['help', /^(?:help|help me|what can i say)$/],
+];
+/* A command counts only as the last thing in a phrase: "Slept fine. Anything else?" Returns { do, q, rest } or null. */
+function command(text) {
+  for (const cut of [/^([\s\S]*[.?!])\s+(\S[\s\S]*)$/, /^([\s\S]*,)\s+(\S[\s\S]*)$/, /^()([\s\S]*)$/]) {
+    const m = cut.exec((text || '').trim());
+    if (!m) continue;
+    const s = clean(m[2]), c = COMMANDS.find((x) => x[1].test(s)), change = CHANGE.exec(s);
+    if (c || change) {
+      const before = command(m[1]);                        // "Read it back. Read it back."
+      return { do: c ? c[0] : 'change', q: change ? NAMES[change[1]] : null, rest: before ? before.rest : m[1] };
+    }
+  }
+  return null;
+}
+/* On the first screen: does this mean "start recording"? */
+const starts = (text) => /^(?:record(?:ing)?|(?:start|begin)(?: (?:record(?:ing)?|(?:the |my )?(?:evening )?check ?in))?|(?:i'm )?ready|go|(?:evening )?check ?in|add more|keep (?:going|talking))$/.test(clean((text || '').replace(/-/g, ' ')));
+
 function understand(pieces) {
-  const got = {};                           // q -> what was said about it
+  const got = {}, from = {};                // q -> what was said about it, and in which pieces
+  let now = 0;
   let last = null;                          // the question answered or mentioned last
   const state = (q) => (got[q] ? read(q, got[q]) : null);
   const answered = (q) => { const s = state(q); return !!(s && s.ok); };
@@ -181,19 +211,22 @@ function understand(pieces) {
       if (q === 'exercise' && minutes(t) && minutes(t) === minutes(got[q]) && !/\b(?:another|again|more|second|later|then|afternoon|evening|tonight)\b/.test(t)) t = [rate(t).rest.replace(LENGTH, ' '), ...rate(t).said].join(' ').replace(/\s+/g, ' ').trim();
       else if (q !== 'exercise' && got[q].includes(t)) { last = q; return; }
     }
+    from[q] = fresh || !got[q] ? [now] : [...new Set([...from[q], now])];
     got[q] = fresh || !got[q] ? t : `${got[q]}, ${t}`; last = q;
   };
   let target = null;
 
-  for (const piece of pieces) {
-    const all = tidy(piece.text);
+  for (const [n, piece] of pieces.entries()) {
+    const told = command(piece.text), all = tidy(told ? told.rest : piece.text);
+    now = n;
+    if (!all.trim()) continue;
     if (piece.q) {                          // tapped: this replaces the old answer
       const t = all.replace(/[.?!;]+(?=\s|$)/g, ',').replace(/\s+/g, ' ').trim().replace(/,$/, '');
       if (!FILLER.test(t)) { put(piece.q, SCALE[piece.q] && short(t) ? attempt(t, piece.guess) : t, piece.tap !== target || SCALE[piece.q]); target = piece.tap; }
       continue;
     }
     for (const sentence of all.split(/[.?!;]+(?=\s|$)/)) {
-      const s = sentence.trim().replace(/^,\s*/, '');
+      let s = sentence.trim().replace(/^,\s*/, '');
       if (FILLER.test(s)) continue;
       // "No, 7" or "actually 7" right after a score corrects it
       const fix = /^(?:no|nope|wait|actually|sorry|i mean|make that|or|maybe)\b[\s,]+(?:it's |it was |more like |about |like |maybe |actually |make that |a |an )*(\d+(?:\.\d+)?)$/.exec(s);
@@ -209,6 +242,9 @@ function understand(pieces) {
       }
       const open = last && SCALE[last] && got[last] && !answered(last) ? last : next();
       if (SCALE[open] && short(s) && !ORDER.some((q) => q !== 'other' && fits(q, s, true))) { put(open, attempt(s, piece.guess), true); continue; }
+      // "No, my oxygen was 96" or "Change my oxygen to 96": about oxygen only, and instead of what was said before
+      const over = /^(?:(?:no|nope|yes|yeah)\b[\s,]+(?=(?:my|the|i|i'm|i've|actually|change|fix)\b)|(?:wait|actually|sorry|i mean|oh)\b[\s,]+|(?:change|fix|correct|redo) (?:my |the )?)+(?=(.*))/.exec(s), instead = over && over[1].search(KEY) >= 0;
+      if (instead) s = over[1];
       let cur = null;                       // the question this sentence is on so far
       const seen = new Set(), scored = new Set();          // questions this sentence mentioned, and gave a number for
       for (const part of cut(s)) {
@@ -223,14 +259,14 @@ function understand(pieces) {
         if (!q) continue;
         // a score said again in a new sentence replaces the old one; within a sentence, two numbers mean "not sure"
         const number = SCALE[q] && scores(t).length > 0;
-        put(q, t, number && !scored.has(q), seen.has(q));
+        put(q, t, (number && !scored.has(q)) || (instead && named === q && !seen.has(q)), seen.has(q));
         if (number) scored.add(q);
         seen.add(q); cur = q;
       }
     }
   }
   const answers = {};
-  for (const q of ORDER) if (got[q]) answers[q] = Object.assign(read(q, got[q]), { said: got[q] });
+  for (const q of ORDER) if (got[q]) answers[q] = Object.assign(read(q, got[q]), { said: got[q], from: from[q] });
   return { answers, next: next() };
 }
 /* Does this piece fill the gap in a half-finished answer? */
@@ -258,10 +294,10 @@ function cut(s) {
   return out;
 }
 
-root.understand = understand;
+root.understand = understand; root.command = command; root.starts = starts;
 root.QUESTION_ORDER = ORDER;
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { understand, ORDER };
+  module.exports = { understand, command, starts, ORDER };
   if (require.main === module) {            // used by pc/checkin.py: a list of check-ins in, a list of answers out
     let text = '';
     process.stdin.setEncoding('utf8').on('data', (d) => { text += d; }).on('end', () => process.stdout.write(JSON.stringify(JSON.parse(text).map((p) => understand(p).answers))));

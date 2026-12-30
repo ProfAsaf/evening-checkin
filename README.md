@@ -4,6 +4,18 @@ A one-minute spoken diary for someone who doesn't have the energy to keep one. O
 
 The answers fill in on the screen as the person talks. If one is wrong, they tap it and say it again.
 
+It also works without looking at the screen:
+
+| Say | What happens |
+|---|---|
+| "Record" | starts a check-in, when the first screen says "or say record" |
+| "Anything else?" | says what is still to answer |
+| "Read it back" | says the answers. Notes, such as a medicine change, are played in the person's own voice |
+| "Change breathing" (or any other) | asks that one again |
+| "Done" | saves and finishes |
+
+Two soft notes mean "your turn to talk". "Record" needs the microphone set to Allow for this website, and the page to be open. The microphone goes off after a minute and a half on the first screen, and nothing it hears there is kept.
+
 **The code is public. The data never is.** Each recording is encrypted on the phone before it is saved or sent. Only the private key, kept on the receiver's computer, can open it. There are no accounts, no analytics and no AI service. The live answers come from a small speech model that runs on the phone itself. If automatic sending is on, the encrypted recordings go to one folder in the receiver's own Dropbox, and the page's security policy stops the browser from sending data anywhere else.
 
 This is a diary, not a medical device. Nobody is watching it live.
@@ -38,6 +50,7 @@ What the phone then holds is a key to that one folder. It can add, replace or de
 2. On Wi-Fi, wait until "Getting live answers ready" reaches 100% and disappears. This is a one-time download of about 80 MB. The page can be used before then, without live answers.
 3. Do one check-in together. Allow the microphone, then set it to Allow for this website in Safari's page menu so it stops asking.
 4. In Apple's Shortcuts app, open Automation and add a new one: **Time of Day**, for example 8:30 pm, daily. Choose to be asked before it runs, so it arrives as a notification. For the action, choose **Open URLs** and enter the page address. (Apple's wording varies by iOS version.)
+5. To open it by voice, also make a normal shortcut with the same **Open URLs** action and name it, for example, "Evening check-in". Then "Hey Siri, evening check-in" opens the page, and "record" starts it.
 
 Safari can clear a page's saved data after about a week without use. Recordings already sent are safe, but the phone would need to be connected again and would download the speech model again.
 
@@ -70,12 +83,13 @@ python pc/checkin.py show
 node --test tests/understand.test.js
 python -m pytest -q
 python tests/live.py <empty work folder>
+python tests/voice.py <empty work folder>
 python tests/crash.py <empty work folder>
 python tests/e2e.py <empty work folder>
 ```
 
-The first checks how spoken answers are read, and the second the computer's tables. `live.py` tries the live answers with the real speech model. `crash.py` checks that recording goes on if that model is too much for the phone. `e2e.py` runs the whole path: the page in Chrome with a computer-made voice, a throwaway key and a stand-in for Dropbox. Add `--whisper` to transcribe for real.
+The first checks how spoken answers are read, and the second the computer's tables. `live.py` tries the live answers with the real speech model, and `voice.py` a whole check-in without touching the screen. `crash.py` checks that recording goes on if that model is too much for the phone. `e2e.py` runs the whole path: the page in Chrome with a computer-made voice, a throwaway key and a stand-in for Dropbox. Add `--whisper` to transcribe for real.
 
 ## Files made elsewhere
 
-`ears/` holds the phone's speech model ([Moonshine](https://github.com/usefulsensors/moonshine), MIT) and the software that runs it (see `ears/README.md`). `voice/questions.mp3` was recorded with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0). To change the questions, edit `tools/make_voice.py`, run it, and copy the times it prints into `QUESTIONS` in `app.js`.
+`ears/` holds the phone's speech model ([Moonshine](https://github.com/usefulsensors/moonshine), MIT) and the software that runs it (see `ears/README.md`). The questions and spoken replies in `voice/` were recorded with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0). To change them, edit `tools/make_voice.py`, run it, and copy the times it prints into `QUESTIONS` and `TIPS` in `app.js`.
