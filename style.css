@@ -28,12 +28,20 @@ button:disabled{opacity:.5}
 .done svg{width:130px;height:130px;fill:none;stroke:var(--good);stroke-width:8;stroke-linecap:round;stroke-linejoin:round}
 .done:not([hidden]) + .go{flex:.8;font-size:40px;background:var(--raise);color:var(--ink);border:3px solid var(--line)}
 #note{font-size:22px;color:var(--muted);text-align:center;min-height:32px}
+#getting{font-size:19px;color:var(--muted);text-align:center}
+#getting:empty{display:none}
 
-/* questions */
-#questions{flex:1;margin:0;padding:0;list-style:none;display:flex;flex-direction:column;justify-content:space-evenly;gap:10px}
-#questions li{font-size:clamp(30px,8.6vw,38px);line-height:1.15;font-weight:700;letter-spacing:-.015em;padding-left:16px;border-left:7px solid transparent}
-#questions li small{display:block;font-size:21px;font-weight:400;letter-spacing:0;color:var(--muted);margin-top:4px}
-#questions li.now{border-color:var(--lamp)}
+/* questions: the name on the left, what was understood on the right. Tap one to say it again */
+#questions{flex:1;margin:0;padding:0;list-style:none;display:flex;flex-direction:column}
+#questions li{flex:1;display:flex;border-bottom:2px solid var(--line)}
+#questions button{flex:1;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:14px;min-height:46px;padding:0 4px 0 12px;border-left:7px solid transparent;text-align:left;font-size:27px;line-height:1.12;opacity:1}
+#questions span{font-weight:700;letter-spacing:-.015em}
+#questions b{padding-bottom:4px;font-size:23px;font-weight:400;color:var(--muted);text-align:right;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#questions .now{border-color:var(--lamp)}
+#questions .ok b{font-size:27px;font-weight:700;color:var(--good)}
+#questions .unsure b{font-size:25px;font-weight:700;color:var(--lamp)}
+#questions .long b{font-size:21px}
+#questions .now b{font-weight:700;color:var(--ink)}
 .listening{display:flex;align-items:center;gap:16px;min-height:48px;font-size:26px;font-weight:600}
 #meter{display:flex;align-items:center;gap:6px;height:46px;flex:none}
 #meter i{width:9px;height:46px;border-radius:5px;background:var(--lamp);transform:scaleY(.18)}
@@ -52,9 +60,13 @@ button:disabled{opacity:.5}
 /* the smallest iPhones, and when Safari's bars take up room */
 @media (max-height:640px){
   .screen{gap:12px}
-  #questions{gap:4px}
-  #questions li{font-size:28px}
-  #questions li small{font-size:19px;margin-top:0}
+  #questions button{font-size:25px}
+  #questions .ok b{font-size:25px}
+  #questions .unsure b{font-size:23px}
+  #questions b{font-size:21px}
+  #questions .long b{font-size:20px}
+  #ask.paused #questions button{min-height:36px}
+  #ask.paused #questions b{-webkit-line-clamp:1}
   .main{min-height:84px;font-size:36px}
   .second{min-height:60px;font-size:25px}
   .listening{min-height:42px;font-size:24px}

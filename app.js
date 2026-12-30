@@ -3,15 +3,18 @@
    Only the private key (on the receiver's PC) can open it. */
 'use strict';
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 2;
+const APP_VERSION = 3;
 
-const QUESTIONS = [
-  { text: 'Breathing, 0 to 10', small: '10 is the worst', say: 'Breathing, zero to ten. Ten is the worst.' },
-  { text: 'Tiredness, 0 to 10', small: '10 is the worst', say: 'Tiredness, zero to ten.' },
-  { text: 'Any medicine changes?', say: 'Any medicine changes?' },
-  { text: 'Anything unusual?', say: 'Anything unusual?' },
+const QUESTIONS = [                        // in the order understand.js expects bare answers; hint = what to say, cue = when voice/questions.mp3 asks it
+  { q: 'breathing', name: 'Breathing', hint: '0 to 10', cue: 0 },
+  { q: 'fatigue', name: 'Tiredness', hint: '0 to 10', cue: 3.79 },
+  { q: 'medicines', name: 'Medicines', hint: 'any change?', cue: 6.34 },
+  { q: 'exercise', name: 'Exercise', hint: 'how long, what pace?', cue: 8.47 },
+  { q: 'oxygen', name: 'Oxygen', hint: 'checked?', cue: 11.5 },
+  { q: 'sleep', name: 'Sleep', hint: 'any trouble?', cue: 13.27 },
+  { q: 'other', name: 'Anything else', hint: 'unusual?', cue: 14.93 },
 ];
-const SILENCE = 75, LONGEST = 600;         // seconds: finish by itself after this much quiet, or this long in all
+const SILENCE = 75, SETTLED = 25, LONGEST = 600;      // seconds: finish by itself after this much quiet, this much once everything is answered, or this long in all
 
 /* ---------- days. Up to 4 am still counts as last night; before noon, a missed evening is asked about first ---------- */
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -62,12 +65,13 @@ async function lock(entry) {
 async function save(status) {
   entry.rev += 1; entry.status = status; entry.saved_at = new Date().toISOString();
   entry.answers = [{ q: 'all', tap: null, clips }];
+  entry.heard = pieces(); entry.screen = answers;                       // what the phone made of it, to compare with the better transcript
   const sealed = await lock(entry);
   await store('readwrite', (s) => s.put({ id: entry.id, rev: entry.rev, day: entry.day, status, sentAt: null, sealed }));
 }
 function newEntry(day) {
   const now = new Date();
-  return { id: crypto.randomUUID(), rev: 0, app: APP_VERSION, day, status: 'partial', started_at: now.toISOString(), local_time: now.toTimeString().slice(0, 5),
+  return { id: crypto.randomUUID(), rev: 0, app: APP_VERSION, day, status: 'partial', earlier: Object.keys(earlier).length > 0, started_at: now.toISOString(), local_time: now.toTimeString().slice(0, 5),
     utc_offset_min: -now.getTimezoneOffset(), late: day !== today() && now.getHours() >= 4, answers: [] };
 }
 const fileText = (rows) => JSON.stringify({ format: 'evening-checkin', v: 1, entries: rows.map((r) => Object.assign({ id: r.id }, r.sealed)) });
@@ -168,16 +172,19 @@ async function openMic() {
   t.addEventListener('mute', () => setTimeout(() => { if (t.muted) stopped(); }, 1500));
   try {
     analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
-    audioCtx.createMediaStreamSource(s).connect(analyser);
-  } catch (e) { analyser = null; }          // the meter is a nicety; recording works without it
+    const source = audioCtx.createMediaStreamSource(s);
+    source.connect(analyser);
+    await lendEars(source);
+  } catch (e) { analyser = analyser || null; }          // the meter and live answers are extras; recording works without them
 }
 function closeMic() {
   const s = stream; stream = null; analyser = null;
+  if (micNode) { micNode.port.onmessage = null; micNode.disconnect(); micNode = null; }
   if (s) s.getTracks().forEach((t) => t.stop());
 }
 function startClip() {
   const rec = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 64000 }, MIME ? { mimeType: MIME } : {}));
-  const c = { rec, chunks: [], t0: performance.now(), peak: 0 };
+  const c = { rec, chunks: [], t0: performance.now(), peak: 0, marks: [] };
   c.finished = new Promise((ok) => { rec.onstop = ok; rec.onerror = ok; });
   rec.ondataavailable = (e) => { if (e.data && e.data.size) c.chunks.push(e.data); };
   rec.start(1000);                          // hand over sound every second, so an interruption loses little
@@ -191,7 +198,7 @@ async function stopClip() {
   await Promise.race([c.finished, new Promise((ok) => setTimeout(ok, 3000))]);
   if (!c.chunks.length) return;
   const blob = new Blob(c.chunks, { type: c.rec.mimeType || MIME });
-  clips.push({ mime: blob.type, seconds: Math.round(seconds * 10) / 10, peak: analyser ? Math.round(c.peak * 1000) / 1000 : null, audio: b64(await blob.arrayBuffer()) });
+  clips.push({ mime: blob.type, seconds: Math.round(seconds * 10) / 10, peak: analyser ? Math.round(c.peak * 1000) / 1000 : null, marks: c.marks, audio: b64(await blob.arrayBuffer()) });
 }
 const samples = new Uint8Array(1024), bars = [...document.querySelectorAll('#meter i')], shape = [.55, .8, 1, .8, .55];
 let floor = 0.02, lastSound = 0;
@@ -208,40 +215,115 @@ function tick() {
       floor = Math.max(0.01, peak < floor ? floor * 0.9 + peak * 0.1 : floor * 1.0005);     // learns the hum of the room
       if (peak > Math.max(0.03, floor * 2)) lastSound = now;
     } else lastSound = now;
-    if (now - lastSound > SILENCE * 1000 || now - clip.t0 > LONGEST * 1000) finish();        // he forgot to press Done
+    if (now - lastSound > (settled() ? SETTLED : SILENCE) * 1000 || now - clip.t0 > LONGEST * 1000) finish();        // he forgot to press Done
   }
   bars.forEach((b, i) => { b.style.transform = `scaleY(${Math.min(1, .18 + peak * 1.6 * shape[i])})`; });
 }
 
-/* ---------- reading the questions aloud: the first time, or every time if switched on in Settings ---------- */
-const everyTime = () => localStorage.getItem('checkin-aloud') === 'every';
-let quiet = null;
-async function sayAll() {
-  const synth = window.speechSynthesis;
-  if (!synth || !(everyTime() || !localStorage.getItem('checkin-heard'))) return;
-  const items = [...$('questions').children];
-  let stop = false;
-  const stopped = new Promise((ok) => { quiet = () => { stop = true; synth.cancel(); ok(); }; });
-  synth.cancel();
-  for (let i = 0; i < QUESTIONS.length && !stop; i++) {
-    items.forEach((li, n) => li.classList.toggle('now', n === i));
-    await Promise.race([stopped, new Promise((ok) => {
-      const u = new SpeechSynthesisUtterance(QUESTIONS[i].say); u.lang = 'en-US'; u.rate = 1.05;
-      let started = false;
-      u.onstart = () => { started = true; };
-      u.onend = u.onerror = ok;
-      synth.speak(u);
-      setTimeout(() => { if (!started) { stop = true; synth.cancel(); ok(); } }, 2000);      // no voice available: carry on in silence
-      setTimeout(ok, 9000);
-    })]);
+/* ---------- live answers: ears.js turns sound into words on this phone, understand.js turns words into answers ---------- */
+const EARS = 'checkin-ears', BUSY = 'checkin-ears-busy';      // EARS: 'off', or how often the page has died while the speech model was in use. BUSY: it is in use now
+let ears = null, earsState = 'off', micNode = null, flushed = null;
+let heard = new Map(), answers = {}, earlier = {}, earlierDay = null, redo = null, taps = 0, redoTimer = null;
+const busy = (on) => { if (on) localStorage.setItem(BUSY, '1'); else localStorage.removeItem(BUSY); };
+function startEars() {
+  if (ears || localStorage.getItem(EARS) === 'off' || !window.Worker || !window.WebAssembly || !window.AudioWorkletNode) return;
+  if (localStorage.getItem(BUSY)) localStorage.setItem(EARS, String((parseInt(localStorage.getItem(EARS), 10) || 0) + 1));      // the last visit ended in a crash
+  busy(false);
+  if (parseInt(localStorage.getItem(EARS), 10) >= 2) { earsState = 'failed'; return; }      // too much for this phone: carry on without
+  busy(true); earsState = 'loading';
+  try { ears = new Worker('ears.js', { type: 'module' }); } catch (e) { earsState = 'failed'; return; }
+  ears.onerror = (e) => { e.preventDefault(); stopEars('failed'); };
+  ears.onmessage = ({ data: m }) => {
+    if (m.kind === 'progress') getting(`Getting live answers ready: ${Math.floor(m.part * 100)}%`);
+    if (m.kind === 'ready') { earsState = 'ready'; busy(false); getting(''); if (screen === 'settings') settings(); }
+    if (m.kind === 'failed') stopEars('failed');
+    if (m.kind === 'flushed' && flushed) flushed();
+    if (m.kind === 'heard' && phase !== 'idle') { if (m.text) heard.set(m.id, m); else heard.delete(m.id); work(); }
+  };
+}
+function stopEars(state) {
+  if (ears) ears.terminate();
+  ears = null; earsState = state; getting(''); busy(false);
+  if (flushed) flushed();
+  if (screen === 'ask') { redo = null; paint(); }
+}
+const getting = (text) => { $('getting').textContent = text; };
+async function lendEars(source) {
+  if (earsState !== 'ready') return;
+  if (!audioCtx.earsReady) { await audioCtx.audioWorklet.addModule('mic.js'); audioCtx.earsReady = true; }
+  ears.postMessage({ kind: 'start', rate: audioCtx.sampleRate });
+  micNode = new AudioWorkletNode(audioCtx, 'mic', { numberOfInputs: 1, numberOfOutputs: 1 });
+  micNode.port.onmessage = (e) => { if (ears && phase === 'listening') ears.postMessage(e.data, [e.data.buffer]); };
+  const mute = audioCtx.createGain(); mute.gain.value = 0;                     // must lead somewhere to run, but silently
+  source.connect(micNode).connect(mute).connect(audioCtx.destination);
+}
+/* Wait for the last words, but not for long. */
+function lastWords() {
+  if (!ears || earsState !== 'ready' || !micNode) return Promise.resolve();
+  return new Promise((ok) => { const t = setTimeout(ok, 5000); flushed = () => { clearTimeout(t); flushed = null; ok(); }; ears.postMessage({ kind: 'flush' }); });
+}
+const pieces = () => [...heard.values()].sort((a, b) => a.id - b.id).map((m) => ({ text: m.text, q: m.q, tap: m.tap, guess: m.guess }));
+const settled = () => QUESTIONS.every(({ q }) => (answers[q] || earlier[q] || {}).ok);
+let next = null;
+function work() {
+  const u = understand(pieces());
+  answers = u.answers; next = u.next;
+  if (redo && [...heard.values()].some((m) => m.tap === taps && m.final) && answers[redo] && answers[redo].ok) endRedo();
+  paint();
+}
+/* Tap an answer to say it again. What is said next belongs to that question, on the phone and later on the PC. */
+function mark(q) {
+  if (clip) clip.marks.push({ at: Math.round((performance.now() - clip.t0) / 10) / 100, q, tap: q ? taps : 0 });
+  if (ears) ears.postMessage({ kind: 'mark', q, tap: q ? taps : 0 });
+}
+function again(q) {
+  if (phase !== 'listening' || earsState !== 'ready') return;
+  if (redo === q) endRedo(); else { redo = q; taps++; mark(q); waitRedo(); }
+  lastSound = performance.now();
+  paint();
+}
+function waitRedo() { clearTimeout(redoTimer); redoTimer = setTimeout(() => { if (performance.now() - lastSound > 9000) { endRedo(); paint(); } else waitRedo(); }, 3000); }
+function endRedo() { clearTimeout(redoTimer); if (redo) { redo = null; mark(null); } }
+function paint() {
+  const live = earsState === 'ready' && phase === 'listening', fresh = !Object.keys(earlier).length;
+  for (const { q, hint } of QUESTIONS) {
+    const a = answers[q] || earlier[q], b = rows[q];
+    b.disabled = !live;
+    b.className = redo === q ? 'now' : a ? (a.ok ? 'ok' : 'unsure') : '';
+    if (live && !redo && q === next && fresh) b.classList.add('now');
+    b.lastChild.textContent = redo === q ? 'Say it now' : a ? a.show : hint;
+    b.classList.toggle('long', redo !== q && !!a && a.show.length > 16);
   }
-  items.forEach((li) => li.classList.remove('now'));
-  quiet = null;
-  localStorage.setItem('checkin-heard', '1');
+  if (phase === 'listening') $('micText').textContent = redo ? 'Listening' : settled() ? 'All answered' : Object.keys(answers).length ? 'Wrong? Tap it' : 'Listening';
+}
+
+/* ---------- reading the questions aloud, in a recorded voice: the first time, or every time if switched on in Settings ---------- */
+const everyTime = () => localStorage.getItem('checkin-aloud') === 'every', HEARD = '3';       // raise HEARD when the questions change, so new ones are read once
+let quiet = null;
+const voice = new Audio();
+// loaded whole, because Safari cannot play sound that a service worker hands over piece by piece
+fetch('voice/questions.mp3').then((r) => (r.ok ? r.blob() : null)).then((b) => { if (b) voice.src = URL.createObjectURL(b); }, () => {});
+async function sayAll() {
+  if (!voice.src || !(everyTime() || localStorage.getItem('checkin-heard') !== HEARD)) return;
+  let timer;
+  await new Promise((ok) => {
+    let moved = Date.now(), at = -1;
+    quiet = ok; voice.onended = voice.onerror = ok;
+    voice.currentTime = 0;
+    voice.play().catch(ok);
+    timer = setInterval(() => {
+      if (voice.currentTime !== at) { at = voice.currentTime; moved = Date.now(); } else if (Date.now() - moved > 3000) ok();     // stuck: carry on in silence
+      const n = QUESTIONS.filter((x) => x.cue <= at + 0.1).length - 1;
+      QUESTIONS.forEach(({ q }, i) => rows[q].classList.toggle('now', i === n));
+    }, 100);
+  });
+  clearInterval(timer); voice.pause(); quiet = null;
+  if (phase === 'asking') localStorage.setItem('checkin-heard', HEARD);
 }
 
 /* ---------- the check-in ----------
    idle -> asking -> starting -> listening <-> paused -> saving -> idle */
+const rows = Object.fromEntries(QUESTIONS.map(({ q }) => [q, document.createElement('button')]));
 let phase = 'idle', entry = null, clips = [], day = null;
 function setPhase(p) {
   phase = p;
@@ -250,12 +332,15 @@ function setPhase(p) {
   $('micText').textContent = { asking: 'Asking…', starting: 'Getting ready…', listening: 'Listening', paused: 'Paused. It is saved.', saving: 'Saving…' }[p] || '';
   $('finish').textContent = p === 'asking' ? 'Skip' : 'Done';
   $('finish').disabled = p === 'starting' || p === 'saving';
-  $('more').hidden = p !== 'paused';
+  $('more').hidden = p !== 'paused'; $('ask').classList.toggle('paused', p === 'paused');
   if (p === 'idle' && wake) { wake.release().catch(() => {}); wake = null; }
+  if (ears && earsState === 'ready') busy(on);              // still set at the next visit only if the page died
+  paint();
 }
 async function begin() {
   if (phase !== 'idle') return;
-  entry = newEntry(day); clips = [];
+  if (earlierDay !== day) { earlier = {}; earlierDay = day; }
+  entry = newEntry(day); clips = []; heard = new Map(); answers = {}; next = 'breathing'; redo = null;
   setPhase('asking'); wakeUp(); show('ask');
   await sayAll();
   if (phase === 'asking') await listen();
@@ -278,14 +363,17 @@ async function pause() {
   if (phase === 'asking') { entry = null; if (quiet) quiet(); setPhase('idle'); return home(); }
   if (phase !== 'listening') return;
   setPhase('saving');
+  endRedo();
   await stopClip(); closeMic();
+  if (ears) ears.postMessage({ kind: 'flush' });           // the last words may still come in
   try { if (clips.length) await save('partial'); } catch (e) { /* tried again at Done */ }
   setPhase('paused');
 }
 async function finish() {
   if (phase !== 'listening' && phase !== 'paused') return;
+  endRedo();
   setPhase('saving');
-  await stopClip(); closeMic();
+  await Promise.all([stopClip(), lastWords()]); closeMic();
   if (!clips.length || clips.every((c) => c.peak !== null && c.peak < 0.02)) {
     if (entry.rev) await store('readwrite', (s) => s.delete(entry.id)).catch(() => {});
     entry = null; setPhase('idle');
@@ -296,6 +384,8 @@ async function finish() {
     return message('It could not be saved', 'The phone may be out of space. Free some up, then try again. Leave this page open.', 'Try again', () => { show('ask'); finish(); });
   }
   const saved = entry.day;
+  earlier = Object.assign({}, earlier, answers);
+  if (earsState === 'ready' && heard.size) localStorage.setItem(EARS, '0');      // a whole check-in went well
   entry = null; clips = []; setPhase('idle');
   home(saved);
 }
@@ -303,10 +393,10 @@ async function finish() {
 /* ---------- home ---------- */
 async function home(justSaved) {
   if (!window.CHECKIN_PUBLIC_KEY) return message('Not set up yet', 'The person who set up this page still needs to add their key.');
-  let rows;
-  try { rows = await allRows(); } catch (e) { return message('This page cannot save here', 'Open it in a normal Safari tab, not a private one.'); }
-  day = whichDay(rows);
-  const mine = rows.filter((r) => r.day === day), late = day !== today() && new Date().getHours() >= 4;
+  let kept;
+  try { kept = await allRows(); } catch (e) { return message('This page cannot save here', 'Open it in a normal Safari tab, not a private one.'); }
+  day = whichDay(kept);
+  const mine = kept.filter((r) => r.day === day), late = day !== today() && new Date().getHours() >= 4;
   const other = justSaved && justSaved !== day;      // yesterday was just filled in, today is still open
   $('doneMark').hidden = !mine.length && !other;
   $('doneTitle').textContent = other ? 'Yesterday is saved' : mine.some((r) => r.status !== 'partial') ? 'Done for today' : 'Saved so far';
@@ -315,6 +405,7 @@ async function home(justSaved) {
   $('note').textContent = '';
   show('home');
   sendAndTell();
+  startEars();
 }
 
 /* ---------- settings ---------- */
@@ -323,7 +414,7 @@ async function settings(note) {
   const rows = await allRows(), on = !!connection();
   copy = rows.length ? new File([fileText(rows)], `checkin-${today()}.txt`, { type: 'text/plain' }) : null;
   $('sending').textContent = on ? 'On' : 'Not set up';
-  $('aloud').checked = everyTime();
+  $('aloud').checked = everyTime(); $('live').checked = localStorage.getItem(EARS) !== 'off' && earsState !== 'failed';
   $('byHand').disabled = !copy; $('disconnect').hidden = !on;
   $('disconnect').textContent = 'Turn off automatic sending'; $('wipe').textContent = 'Delete everything on this phone';
   $('settingsNote').textContent = note || ''; armed = null;
@@ -336,10 +427,10 @@ async function twice(id, warning, act) {
 }
 
 /* ---------- wiring ---------- */
-for (const q of QUESTIONS) {
-  const li = document.createElement('li'); li.textContent = q.text;
-  if (q.small) { const s = document.createElement('small'); s.textContent = q.small; li.append(s); }
-  $('questions').append(li);
+for (const { q, name } of QUESTIONS) {
+  const li = document.createElement('li'), b = rows[q], label = document.createElement('span');
+  label.textContent = name; b.append(label, document.createElement('b')); b.onclick = () => again(q);
+  li.append(b); $('questions').append(li);
 }
 $('start').onclick = begin;
 $('finish').onclick = () => { if (phase === 'asking') { if (quiet) quiet(); } else finish(); };
@@ -348,6 +439,7 @@ $('messageBack').onclick = () => (phase === 'paused' ? show('ask') : home());
 $('openSettings').onclick = () => settings();
 $('closeSettings').onclick = () => home();
 $('aloud').onchange = () => localStorage.setItem('checkin-aloud', $('aloud').checked ? 'every' : 'first');
+$('live').onchange = () => { stopEars('off'); localStorage.setItem(EARS, $('live').checked ? '0' : 'off'); startEars(); };
 $('byHand').onclick = async () => {
   try {
     if (navigator.canShare && navigator.canShare({ files: [copy] })) return await navigator.share({ files: [copy] });
@@ -358,10 +450,10 @@ $('byHand').onclick = async () => {
 $('disconnect').onclick = () => twice('disconnect', 'Check-ins will stay on this phone until it is set up again.', () => { localStorage.removeItem('checkin-dropbox'); access = null; return 'Automatic sending is off.'; });
 $('wipe').onclick = async () => {
   const unsent = (await allRows()).filter((r) => !r.sentAt).length;
-  twice('wipe', unsent ? `${unsent} not sent yet will be lost for good.` : 'Everything has been sent already.', async () => { await store('readwrite', (s) => s.clear()); return 'Everything on this phone is deleted.'; });
+  twice('wipe', unsent ? `${unsent} not sent yet will be lost for good.` : 'Everything has been sent already.', async () => { await store('readwrite', (s) => s.clear()); earlier = {}; return 'Everything on this phone is deleted.'; });
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); else if (screen === 'home') home(); });
-window.addEventListener('pagehide', pause);
+window.addEventListener('pagehide', () => { busy(false); pause(); });
 window.addEventListener('online', () => { if (screen === 'home') sendAndTell(); });
 window.addEventListener('hashchange', () => { if (phase === 'idle') connectFromLink(); });
 

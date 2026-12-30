@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- The browser enforces this line: the page may load only its own files, and may send data only to Dropbox. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://api.dropboxapi.com https://content.dropboxapi.com; manifest-src 'self'; worker-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https://api.dropboxapi.com https://content.dropboxapi.com; manifest-src 'self'; worker-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
@@ -25,6 +25,7 @@
   </div>
   <button id="start" class="go"><span id="startText"></span><span id="startDay" class="sub"></span></button>
   <p id="note" role="status"></p>
+  <p id="getting"></p>
 </main>
 
 <main id="ask" class="screen" hidden>
@@ -48,16 +49,19 @@
   <div class="list">
     <p class="row"><span>Automatic sending</span><strong id="sending"></strong></p>
     <label class="row"><span>Read the questions aloud every time</span><input id="aloud" type="checkbox"></label>
+    <label class="row"><span>Show the answers while talking</span><input id="live" type="checkbox"></label>
     <button id="byHand" class="row">Send a copy by hand</button>
     <button id="disconnect" class="row">Turn off automatic sending</button>
     <button id="wipe" class="row danger">Delete everything on this phone</button>
     <p id="settingsNote" role="status"></p>
     <h2>Where your voice goes</h2>
     <p>Each recording is locked (encrypted) on this phone before it is saved or sent. Only the person holding the key can open it. With automatic sending on, the locked recording goes to that person's private Dropbox folder. Dropbox cannot listen to it, and this phone can add to that folder but cannot open what is in it.</p>
+    <p>The answers on the screen are worked out on this phone. No speech service hears your voice.</p>
   </div>
 </main>
 
 <script src="config.js"></script>
+<script src="understand.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

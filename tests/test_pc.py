@@ -10,65 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pc"))
 import checkin as c
 
 
-@pytest.mark.parametrize("text,want", [
-    ("Seven.", 7), ("7 out of 10", 7), ("7/10", 7), ("six out of ten", 6), ("about a 6.5", 6.5), ("six and a half", 6.5), ("Zero", 0), ("ten", 10), ("One.", 1),
-    ("I'd say it was one", 1), ("Um, probably a four today, stairs were hard.", 4), ("eight, yeah, eight", 8),
-])
-def test_clear_scores(text, want):
-    assert c.parse_score(text) == (want, None)
-
-
-@pytest.mark.parametrize("text", ["", "a six or a seven", "it was a really bad one", "pretty rough", "seven, no, eight", "15"])
-def test_unclear_scores_are_left_for_a_person(text):
-    score, why = c.parse_score(text)
-    assert score is None and why
-
-
-MEDS = {"albuterol": ["albuterol", "ventolin", "rescue inhaler"], "prednisone": ["prednisone"]}
-
-
-@pytest.mark.parametrize("text,breathing,fatigue,usual", [
-    ("Breathing was about a six. Tiredness, maybe a seven. Same medicines. Nothing unusual.", 6, 7, True),
-    ("Breathing 4, tired 8, I took an extra albuterol around 3, slept badly.", 4, 8, False),
-    ("Six. Eight. Same as usual. Good day.", 6, 8, True),
-    ("Um, a five and a seven. No changes. I walked for 20 minutes.", 5, 7, True),
-    ("Breathing? A three. Tired? Probably a nine out of ten. I skipped my prednisone. Woke up at 4.", 3, 9, False),
-    ("I'd say a six for breathing and an eight for tiredness. I didn't miss any pills.", 6, 8, True),
-    ("My breathing was okay, a 4, and I was really tired, like an 8. Used my rescue inhaler 2 times.", 4, 8, False),
-    ("Breathing six and a half. Tiredness 7/10. Meds the same.", 6.5, 7, True),
-    ("Breathing 2. And a 5.", 2, 5, None),
-    ("OK so breathing today was not too bad I'd say a 4 tiredness I was pretty wiped out so an 8 medicines all the same", 4, 8, True),
-    ("Seven and a six. Took prednisone 10 milligrams instead of 20.", 7, 6, False),
-    ("Breathing 5, tiredness 5, no change to medicines, I had 2 beers and walked up 3 flights of stairs.", 5, 5, True),
-    ("Not good. 8 for breathing, 9 for tired. Had to use the inhaler 4 times.", 8, 9, None),
-    ("Breathing 5. Tiredness 6. I was tired because I only got 4 hours. Two kids were visiting.", 5, 6, None),
-    ("Breathing a 4 most of the day. Tired, a 6 at night.", 4, 6, None),
-    ("On a scale of zero to ten, breathing is a one. Tiredness is a two.", 1, 2, None),
-])
-def test_one_recording_with_all_answers(text, breathing, fatigue, usual):
-    got = c.parse_talk(text, MEDS)
-    assert (got["breathing"][0], got["fatigue"][0], got["as_usual"]) == (breathing, fatigue, usual), got
-
-
-@pytest.mark.parametrize("text,q", [
-    ("Breathing was a five or a six. Tired, seven.", "breathing"),
-    ("Breathing was bad. I took 2 pills at 9. Tired 7.", "breathing"),
-    ("It was a rough one. Breathing was hard.", "breathing"),
-    ("Breathing 3. My energy was a 2.", "fatigue"),
-    ("Breathing 3. I slept 5 hours, woke at 6.", "fatigue"),
-    ("Four, six, eight. Same meds.", "breathing"),
-    ("Breathing 3. Tired. My oxygen was 9.", "fatigue"),
-    ("Breathing, uh, 6. No, 7. Tired, 5.", "breathing"),
-    ("Breathing was hard on two occasions. Tired 5.", "breathing"),
-    ("I was tired today, like a 7. Breathing was fine, maybe a 2 or 3.", "breathing"),
-    ("Yesterday was a 3, today a 6. Tired about the same, 5.", "breathing"),
-    ("Five.", "breathing"),
-])
-def test_unclear_talk_stays_empty(text, q):
-    got = c.parse_talk(text, MEDS)
-    assert q not in got and got["why"][q], got
-
-
 def test_medicines():
     meds = {"albuterol": ["albuterol", "ventolin", "rescue inhaler"], "prednisone": ["prednisone"]}
     assert c.find_medicines("Used my rescue inhaler twice", meds) == (["albuterol"], [])
@@ -86,34 +27,71 @@ def entry(n, day, status="complete", answers=(), late=False):
     return {"id": f"00000000-0000-0000-0000-{n:012d}", "rev": 1, "day": day, "status": status, "late": late, "started_at": f"{day}T2{n % 4}:00:00Z", "answers": list(answers)}
 
 
-def test_days_table(tmp_path, monkeypatch):
+def home(tmp_path, monkeypatch, entries, words):
     monkeypatch.setattr(c, "HOME", tmp_path)
-    for d in ("entries", "transcripts"):
+    for d in ("entries", "transcripts", "audio"):
         (tmp_path / d).mkdir()
     (tmp_path / "medicines.txt").write_text("albuterol = ventolin\n")
-
-    def said(name, text, unsure=False):
-        (tmp_path / "transcripts" / f"{name}.json").write_text(json.dumps({"text": text, "unsure": unsure}))
-        return [{"file": name, "seconds": 3}]
-    es = [
-        entry(0, "2026-01-01", answers=[{"q": "breathing", "tap": 3, "clips": []}, {"q": "fatigue", "tap": None, "clips": said("a", "five or six")},
-                                        {"q": "medicines", "tap": "as_usual", "clips": []}, {"q": "day", "tap": None, "clips": said("b", "Slept badly and took ventolin.")}]),
-        entry(1, "2026-01-01", answers=[{"q": "breathing", "tap": 6, "clips": []}]),
-        entry(2, "2026-01-03", status="too_tired"),
-        entry(3, "2026-01-04", late=True, answers=[{"q": "breathing", "tap": None, "clips": [{"file": "zz", "seconds": 2}]}]),
-    ]
-    for e in es:
+    for name, t in words.items():
+        t = t if isinstance(t, dict) else {"pieces": [{"text": x, "q": None, "tap": 0} for x in t], "unsure": False}
+        (tmp_path / "transcripts" / f"{name}.json").write_text(json.dumps(t))
+    for e in entries:
         (tmp_path / "entries" / f"{e['id']}.json").write_text(json.dumps(e))
-    t = c.build(date(2026, 1, 5)).set_index("day")
-    assert list(t.status) == ["complete", "missing", "too_tired", "complete", "missing"]
+
+
+def talk(*files, **more):
+    return {"answers": [{"q": "all", "tap": None, "clips": [{"file": f, "seconds": 9} for f in files]}], **more}
+
+
+def test_days_table(tmp_path, monkeypatch):
+    full = ["Breathing was a six.", "Tired, a five or six.", "I took ventolin twice.", "Walked twenty minutes, slowly.", "Oxygen was 91, then 95.", "Slept badly, five hours.", "It was smoky."]
+    home(tmp_path, monkeypatch, [
+        {**entry(0, "2026-01-01"), **talk("a")},
+        entry(2, "2026-01-03", status="too_tired"),
+        {**entry(3, "2026-01-04", late=True), **talk("zz")},
+        {**entry(0, "2026-01-05"), **talk("b"), "id": "00000000-0000-0000-0000-000000000005"},
+    ], {"a": full, "b": ["Two.", "Three.", "Same.", "No.", "Didn't check.", "Slept fine.", "Nothing."]})
+    t = c.build(date(2026, 1, 6)).set_index("day")
+    blank = t.isna()
+    assert list(t.status) == ["complete", "missing", "too_tired", "complete", "complete", "missing"]
     a = t.loc["2026-01-01"]
-    assert a.breathing_0_10 == 6 and a.n_checkins == 2                       # the later one wins
-    assert t.isna().loc["2026-01-01", "fatigue_0_10"] and "fatigue: more than one number" in a.needs_check
-    assert a.medicines_as_usual and a.medicines_mentioned == "albuterol" and a.mentions_sleep and not a.mentions_stress
-    assert t.isna().loc["2026-01-02", "mentions_sleep"]                      # no words is blank, not "no"
+    assert a.breathing_0_10 == 6 and blank.loc["2026-01-01", "fatigue_0_10"] and "fatigue: 5 or 6?" in a.needs_check
+    assert not a.medicines_as_usual and a.medicines_mentioned == "albuterol" and "ventolin" in a.medicine_note.lower()
+    assert (a.exercised, a.exercise_minutes, a.exercise_pace) == (True, 20, "easy")
+    assert (a.oxygen_checked, a.oxygen_low, a.oxygen_high) == (True, 91, 95)
+    assert (a.sleep_trouble, a.sleep_hours) == (True, 5)
+    assert a.mentions_air_weather and not a.mentions_stress and "smoky" in a.other_note
+    b = t.loc["2026-01-05"]
+    assert (b.breathing_0_10, b.fatigue_0_10, b.medicines_as_usual, b.exercised, b.oxygen_checked, b.sleep_trouble) == (2, 3, True, False, False, False)
+    assert blank.loc["2026-01-05", ["exercise_minutes", "oxygen_low", "other_note", "needs_check", "not_answered"]].all()
+    assert blank.loc["2026-01-02", "mentions_stress"]                        # no words is blank, not "no"
     assert "not transcribed yet" in t.loc["2026-01-04"].needs_check and t.loc["2026-01-04"].recorded_late
     import duckdb
-    assert duckdb.sql(f"SELECT count(*), typeof(any_value(day)) FROM '{(tmp_path / 'days.parquet').as_posix()}'").fetchone() == (5, "DATE")
+    assert duckdb.sql(f"SELECT count(*), typeof(any_value(day)) FROM '{(tmp_path / 'days.parquet').as_posix()}'").fetchone() == (6, "DATE")
+
+
+def test_what_he_saw_is_compared_with_the_recording(tmp_path, monkeypatch):
+    saw = {"breathing": {"ok": True, "show": "4", "value": 4}, "fatigue": {"ok": True, "show": "7", "value": 7}, "oxygen": {"ok": True, "show": "95%", "checked": True, "low": 95, "high": 95},
+           "sleep": {"ok": False, "show": "Any trouble?"}}
+    home(tmp_path, monkeypatch, [{**entry(0, "2026-01-01"), **talk("a", screen=saw)}], {"a": ["Breathing was a five.", "Tired, a seven."]})
+    d = c.build(date(2026, 1, 1)).iloc[0]
+    assert (d.breathing_0_10, d.fatigue_0_10, d.oxygen_low) == (5, 7, 95)
+    assert "breathing: the phone showed 4, the recording says 5" in d.needs_check and "oxygen: only the phone caught this (95%)" in d.needs_check and "fatigue" not in d.needs_check
+    assert d.not_answered == "medicines; exercise; sleep; other"
+
+
+def test_an_answer_said_again_replaces_the_first(tmp_path, monkeypatch):
+    again = {"pieces": [{"text": "Breathing six. Tired five.", "q": None, "tap": 0}, {"text": "Four.", "q": "breathing", "tap": 1}, {"text": "Same medicines.", "q": None, "tap": 0}], "unsure": False}
+    home(tmp_path, monkeypatch, [{**entry(0, "2026-01-01"), **talk("a")}], {"a": again})
+    d = c.build(date(2026, 1, 1)).iloc[0]
+    assert (d.breathing_0_10, d.fatigue_0_10, d.medicines_as_usual) == (4, 5, True)
+
+
+def test_recordings_from_the_first_version_still_work(tmp_path, monkeypatch):
+    old = [{"q": "breathing", "tap": 3, "clips": []}, {"q": "fatigue", "tap": None, "clips": [{"file": "a", "seconds": 3}]}, {"q": "medicines", "tap": "as_usual", "clips": []}]
+    home(tmp_path, monkeypatch, [entry(0, "2026-01-01", answers=old)], {"a": {"text": "about a seven", "unsure": False}})
+    d = c.build(date(2026, 1, 1)).iloc[0]
+    assert (d.breathing_0_10, d.fatigue_0_10, d.medicines_as_usual) == (3, 7, True)
 
 
 def test_audio_is_read_at_16k_mono(tmp_path):
@@ -132,18 +110,21 @@ def test_audio_is_read_at_16k_mono(tmp_path):
 
 
 def test_adding_more_later_the_same_day(tmp_path, monkeypatch):
-    monkeypatch.setattr(c, "HOME", tmp_path)
-    for d in ("entries", "transcripts"):
-        (tmp_path / d).mkdir()
-    said = ["Breathing 4. Tired 6. Same meds.", "I forgot, I took an extra pill at 9. Three and four.", "Breathing got worse, a 7."]
-    for n, text in enumerate(said):
-        (tmp_path / "transcripts" / f"{n}.json").write_text(json.dumps({"text": text, "unsure": False}))
-        e = entry(n, "2026-01-01", answers=[{"q": "all", "tap": None, "clips": [{"file": str(n), "seconds": 9}]}])
-        (tmp_path / "entries" / f"{e['id']}.json").write_text(json.dumps(e))
+    home(tmp_path, monkeypatch, [{**entry(n, "2026-01-01"), **talk(str(n))} for n in range(3)], {
+        "0": ["Breathing 4. Tired 6. Same meds. Walked ten minutes, slow."], "1": ["I forgot, I took an extra pill at 9. Walked another twenty minutes, slow."], "2": ["Breathing got worse, a 7. No other medicine changes."]})
     d = c.build(date(2026, 1, 1)).iloc[0]
-    assert (d.breathing_0_10, d.breathing_source, d.fatigue_0_10) == (7, "spoken", 6)   # labeled updates win, loose numbers do not
-    assert not d.medicines_as_usual and not d.isna().day_note
+    assert (d.breathing_0_10, d.fatigue_0_10, d.exercise_minutes, d.exercise_pace) == (7, 6, 30, "easy")
+    assert not d.medicines_as_usual and "extra pill" in d.medicine_note            # a later "no changes" does not cancel it
     assert d.isna().needs_check
+
+
+def test_tapped_parts_are_transcribed_separately(tmp_path, monkeypatch):
+    e = {**entry(0, "2026-01-01"), **talk("a")}
+    e["answers"][0]["clips"][0]["marks"] = [{"at": 5.0, "q": "breathing", "tap": 1}]
+    home(tmp_path, monkeypatch, [e], {})
+    seen = []
+    assert c.transcribe(lambda path, marks: seen.append((path.name, marks)) or {"pieces": [], "unsure": False}) == 1
+    assert seen == [("a", [{"at": 5.0, "q": "breathing", "tap": 1}])] and c.transcribe(None) == 0
 
 
 def test_connect_gives_the_phone_a_write_only_key(tmp_path, monkeypatch):

@@ -3,61 +3,18 @@ Dropbox is played by a stand-in that saves what it is sent into a folder.
 
     python tests/e2e.py <empty work folder> [--whisper]      (needs: pip install playwright, and Google Chrome)
 """
-import functools
-import http.server
 import json
-import os
-import shutil
-import subprocess
 import sys
-import threading
-from pathlib import Path
 
+from _site import SHOTS, SITE, WORK, checks, chrome, ok, pc, serve, speak
 from playwright.sync_api import sync_playwright
 
-REPO = Path(__file__).resolve().parent.parent
-WORK = Path(sys.argv[1]).resolve()
-SHOTS = WORK / "shots"
-SITE = WORK / "site"
-for d in (SHOTS, WORK / "profile"):
-    d.mkdir(parents=True, exist_ok=True)
-os.environ["CHECKIN_HOME"] = str(WORK / "home")
-sys.path.insert(0, str(REPO / "pc"))
-import checkin as pc
-
-shutil.copytree(REPO, SITE, ignore=shutil.ignore_patterns(".git", "tests", "pc"), dirs_exist_ok=True)
-pc.setup(passphrase="", config=SITE / "config.js")
-
-wav = WORK / "voice.wav"
-subprocess.run(["powershell", "-NoProfile", "-Command",
-                "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                f"$s.SetOutputToWaveFile('{wav}'); $s.Speak('Breathing was about a four. Tiredness, maybe a seven. I took an extra albuterol around three. I slept badly.'); $s.Dispose()"], check=True)
-
-# Give the test profile Chrome's saved answer to "is the Windows password blank?", so Chrome does not try to sign in to find out.
-state = json.loads((Path(os.environ["LOCALAPPDATA"]) / "Google/Chrome/User Data/Local State").read_text(encoding="utf-8"))["password_manager"]
-(WORK / "profile" / "Local State").write_text(json.dumps({"password_manager": {k: state[k] for k in ("os_password_blank", "os_password_last_changed")}}))
-
-
-class Quiet(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(SITE)))
-threading.Thread(target=srv.serve_forever, daemon=True).start()
-URL = f"http://localhost:{srv.server_port}/"
-checks = []
-
-
-def ok(name, cond, extra=""):
-    checks.append(bool(cond))
-    print(("ok    " if cond else "FAIL  ") + name, extra if not cond else "", flush=True)
-
+SAID = ["Breathing was about a four.", "Tiredness, maybe a seven.", "I took an extra albuterol around three.", "I walked for ten minutes, slowly.", "I slept badly."]
+wav, _ = speak([x for t in SAID for x in (t, 0.7)])
+srv, URL = serve()
 
 with sync_playwright() as p:
-    ctx = p.chromium.launch_persistent_context(
-        str(WORK / "profile"), channel="chrome", headless=True, viewport={"width": 375, "height": 553}, device_scale_factor=2, color_scheme="dark", accept_downloads=True,
-        args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}%noloop"])
+    ctx = chrome(p, wav)
     page = ctx.pages[0]
     asked, errors, uploads = [], [], []
     box = WORK / "box" / "Apps" / "checkin"
@@ -107,7 +64,7 @@ with sync_playwright() as p:
     page.goto(URL)
     on("home")
     seen = page.inner_text("#home").split("\n")
-    ok("home is one button (and Settings)", [x for x in seen if x.strip()] == ["Settings", "Evening check-in"], seen)
+    ok("home is one button (and Settings)", [x for x in seen if x.strip() and not x.startswith("Getting live")] == ["Settings", "Evening check-in"], seen)
     fits("1_home")
 
     # scan the setup code
@@ -119,15 +76,16 @@ with sync_playwright() as p:
     page.click("#messageMain")
 
     # first check-in: the questions are read aloud, then one recording
+    until("earsState === 'ready' && voice.src", 40)
     page.click("#start")
-    until("document.querySelector('#questions li.now')")
+    until("!voice.paused && rows.fatigue.classList.contains('now')")
     page.screenshot(path=SHOTS / "2_asking.png")
     ok("questions are read aloud the first time", page.inner_text("#micText") == "Asking…" and page.inner_text("#finish") == "Skip")
     until("phase === 'listening'")
     page.wait_for_timeout(1500)
     ok("the screen is kept awake", page.evaluate("!!(wake && !wake.released)"))
     fits("3_listening")
-    page.wait_for_timeout(10500)
+    page.wait_for_timeout(13500)
     page.click("#finish")
     on("home")
     until("document.getElementById('note').textContent === 'Sent'")
@@ -141,7 +99,7 @@ with sync_playwright() as p:
     mode["now"] = "offline"
     page.click("#start")
     until("phase === 'listening'")
-    ok("questions are not read the second time", page.evaluate("localStorage.getItem('checkin-heard')") == "1")
+    ok("questions are not read the second time", page.evaluate("localStorage.getItem('checkin-heard') === HEARD"))
     page.wait_for_timeout(2500)
     page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true}); document.dispatchEvent(new Event('visibilitychange'))")
     until("phase === 'paused'")
@@ -238,17 +196,17 @@ with sync_playwright() as p:
 
 (WORK / "home" / "settings.json").write_text(json.dumps({"dropbox_folder": str(box)}))
 real = pc.whisper() if "--whisper" in sys.argv else None              # slower: about 10 seconds a clip
-problems = pc.run(real or (lambda path: {"text": "Breathing was about a four. Tiredness, maybe a seven. I took an extra albuterol around three. I slept badly.", "unsure": False}), today=pc.date(2026, 3, 12))
+problems = pc.run(real or (lambda path, marks: {"pieces": [{"text": x, "q": None, "tap": 0} for x in SAID], "unsure": False}), today=pc.date(2026, 3, 12))
 ok("a stray file is reported, not fatal", problems == ["junk.txt: not a check-in file"], problems)
 import duckdb
 t = duckdb.sql(f"SELECT * FROM '{(WORK / 'home' / 'days.parquet').as_posix()}' ORDER BY day").df()
 print("transcribed by:", "Whisper" if real else "a stand-in")
-for q in duckdb.sql(f"SELECT day::VARCHAR, seconds, words FROM '{(WORK / 'home' / 'answers.parquet').as_posix()}'").fetchall():
+for q in duckdb.sql(f"SELECT day::VARCHAR, question, answer, on_phone, words FROM '{(WORK / 'home' / 'answers.parquet').as_posix()}'").fetchall():
     print("   ", q)
-print(t[["day", "status", "breathing_0_10", "fatigue_0_10", "medicines_as_usual", "medicines_mentioned", "needs_check"]].to_string())
+print(t[["day", "status", "breathing_0_10", "fatigue_0_10", "exercise_minutes", "exercise_pace", "sleep_trouble", "medicines_mentioned", "needs_check"]].to_string())
 ok("days are right", list(t.day.astype(str).str[:10]) == ["2026-03-10", "2026-03-11", "2026-03-12"] and list(t.status) == ["complete", "complete", "missing"] and t.n_checkins[0] == 3)
-ok("scores land in the right columns", (t.breathing_0_10[0], t.fatigue_0_10[0]) == (4, 7) and t.fatigue_source[0] == "spoken")
-ok("medicine and sleep are picked out", t.medicines_mentioned[0] == "albuterol" and bool(t.mentions_sleep[0]) and not bool(t.medicines_as_usual[0]))
+ok("scores land in the right columns", (t.breathing_0_10[0], t.fatigue_0_10[0]) == (4, 7))
+ok("medicine, exercise and sleep are picked out", t.medicines_mentioned[0] == "albuterol" and bool(t.sleep_trouble[0]) and (t.exercise_minutes[0], t.exercise_pace[0]) == (10, "easy") and not bool(t.medicines_as_usual[0]))
 ok("the morning entry is marked late", bool(t.recorded_late[1]) and not bool(t.recorded_late[0]))
 print(f"{sum(checks)} of {len(checks)} passed")
 sys.exit(0 if all(checks) else 1)
