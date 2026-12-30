@@ -1,6 +1,7 @@
-"""The whole path with a computer-made voice and a throwaway key: page -> encrypted file -> PC tables.
+"""The whole path with a computer-made voice and a throwaway key: page -> encrypted upload -> PC tables.
+Dropbox is played by a stand-in that saves what it is sent into a folder.
 
-    python tests/e2e.py <empty work folder>      (needs: pip install playwright, and Google Chrome)
+    python tests/e2e.py <empty work folder> [--whisper]      (needs: pip install playwright, and Google Chrome)
 """
 import functools
 import http.server
@@ -30,7 +31,7 @@ pc.setup(passphrase="", config=SITE / "config.js")
 wav = WORK / "voice.wav"
 subprocess.run(["powershell", "-NoProfile", "-Command",
                 "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                f"$s.SetOutputToWaveFile('{wav}'); $s.Speak('About a six. I slept badly, and took my albuterol at noon.'); $s.Dispose()"], check=True)
+                f"$s.SetOutputToWaveFile('{wav}'); $s.Speak('Breathing was about a four. Tiredness, maybe a seven. I took an extra albuterol around three. I slept badly.'); $s.Dispose()"], check=True)
 
 # Give the test profile Chrome's saved answer to "is the Windows password blank?", so Chrome does not try to sign in to find out.
 state = json.loads((Path(os.environ["LOCALAPPDATA"]) / "Google/Chrome/User Data/Local State").read_text(encoding="utf-8"))["password_manager"]
@@ -55,147 +56,199 @@ def ok(name, cond, extra=""):
 
 with sync_playwright() as p:
     ctx = p.chromium.launch_persistent_context(
-        str(WORK / "profile"), channel="chrome", headless=True, viewport={"width": 390, "height": 760}, device_scale_factor=2, color_scheme="dark", accept_downloads=True,
-        args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}"])
+        str(WORK / "profile"), channel="chrome", headless=True, viewport={"width": 375, "height": 553}, device_scale_factor=2, color_scheme="dark", accept_downloads=True,
+        args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}%noloop"])
     page = ctx.pages[0]
-    asked, errors = [], []
+    asked, errors, uploads = [], [], []
+    box = WORK / "box" / "Apps" / "checkin"
+    box.mkdir(parents=True)
+    mode = {"now": "ok"}
+    cors = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*, Authorization"}
+
+    def dropbox(route):
+        r = route.request
+        if mode["now"] == "offline":
+            return route.abort()
+        if r.method == "OPTIONS":
+            return route.fulfill(status=200, headers=cors)
+        if mode["now"] == "refused":
+            return route.fulfill(status=400, headers=cors, json={"error": "invalid_grant"})
+        if "oauth2/token" in r.url:
+            assert "refresh_token=phone-key" in r.post_data and "client_id=abcdefghij12345" in r.post_data
+            return route.fulfill(status=200, headers=cors, json={"access_token": "short", "expires_in": 14400})
+        assert r.headers["authorization"] == "Bearer short"
+        name = json.loads(r.headers["dropbox-api-arg"])["path"].strip("/")
+        (box / name).write_bytes(r.post_data_buffer)
+        uploads.append(name)
+        route.fulfill(status=200, headers=cors, json={"name": name})
+
+    ctx.route("https://*.dropboxapi.com/**", dropbox)
     ctx.on("request", lambda r: asked.append(r.url))
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    # the evening before, at 9 pm; time then runs normally
     page.clock.install(time="2026-03-10T21:00:00")
-    page.add_init_script("Object.defineProperty(navigator, 'canShare', {value: undefined, configurable: true});")
-    page.goto(URL)
-    page.wait_for_selector("#home:not([hidden])")
-    page.screenshot(path=SHOTS / "1_home.png")
 
-    def until(expr, seconds=15):                                      # wait_for_function needs eval, which the page forbids
+    def until(expr, seconds=20):                                      # wait_for_function needs eval, which the page forbids
         for _ in range(seconds * 20):
             if page.evaluate(expr):
                 return
             page.wait_for_timeout(50)
+        page.screenshot(path=SHOTS / "stuck.png")
         raise TimeoutError(expr)
 
-    def listening(step):
-        until(f"document.getElementById('step').textContent.startsWith('{step} ') && document.getElementById('micText').textContent === 'Listening'")
+    def on(screen):
+        until(f"screen === '{screen}'")
 
+    def fits(name):
+        page.screenshot(path=SHOTS / f"{name}.png")
+        h = page.evaluate("[document.documentElement.scrollHeight, innerHeight, document.documentElement.scrollWidth, innerWidth]")
+        ok(f"{name} fits a small iPhone", h[0] <= h[1] and h[2] <= h[3], h)
+
+    page.goto(URL)
+    on("home")
+    seen = page.inner_text("#home").split("\n")
+    ok("home is one button (and Settings)", [x for x in seen if x.strip()] == ["Settings", "Evening check-in"], seen)
+    fits("1_home")
+
+    # scan the setup code
+    import base64
+    link = base64.urlsafe_b64encode(json.dumps({"k": "abcdefghij12345", "r": "phone-key"}).encode()).decode().rstrip("=")
+    page.goto(URL + "#connect=" + link)
+    until("document.getElementById('messageTitle').textContent === 'Connected'")
+    ok("setup code connects and is wiped from the address", page.url == URL and uploads == ["connected.txt"], (page.url, uploads))
+    page.click("#messageMain")
+
+    # first check-in: the questions are read aloud, then one recording
     page.click("#start")
-    until("document.getElementById('next').textContent === 'Answer now'")
-    page.click("#next")                                               # talking over the question
-    listening(1)
-    ok("answering early starts listening instead of skipping", page.inner_text("#step") == "1 of 4" and page.inner_text("#next") == "Next")
-    page.wait_for_timeout(1200)
-    page.screenshot(path=SHOTS / "2_breathing.png")
-    page.click("#scoreGrid button:nth-child(5)")                      # tap 4
-    listening(2)                                                      # this question is read out in full
-    ok("a tapped number moves on", page.inner_text("#step") == "2 of 4")
-    page.evaluate("localStorage.setItem('checkin-aloud', 'off')")     # the rest without the voice, to save time
-    page.wait_for_timeout(9000)                                       # long enough to hold the looping phrase whole
-    page.click("#next")                                               # fatigue: spoken only
-    listening(3)
-    page.screenshot(path=SHOTS / "3_medicines.png")
-    page.click("#quick")                                              # same as usual
-    listening(4)
-    page.wait_for_timeout(9000)
-    # a phone call arrives in the middle of the last answer
-    page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true}); document.dispatchEvent(new Event('visibilitychange'))")
-    until("document.getElementById('next').textContent === 'Carry on'")
-    page.evaluate("Object.defineProperty(document, 'hidden', {value: false, configurable: true})")
-    page.screenshot(path=SHOTS / "4_paused.png")
-    page.click("#next")
-    listening(4)
-    page.wait_for_timeout(3000)
-    page.click("#next")
-    page.wait_for_selector("#done:not([hidden])")
-    page.screenshot(path=SHOTS / "5_done.png")
-
+    until("document.querySelector('#questions li.now')")
+    page.screenshot(path=SHOTS / "2_asking.png")
+    ok("questions are read aloud the first time", page.inner_text("#micText") == "Asking…" and page.inner_text("#finish") == "Skip")
+    until("phase === 'listening'")
+    page.wait_for_timeout(1500)
+    ok("the screen is kept awake", page.evaluate("!!(wake && !wake.released)"))
+    fits("3_listening")
+    page.wait_for_timeout(10500)
+    page.click("#finish")
+    on("home")
+    until("document.getElementById('note').textContent === 'Sent'")
+    ok("done for today, and sent by itself", page.inner_text("#doneTitle") == "Done for today" and page.inner_text("#start") == "Add more" and len(uploads) == 2)
+    ok("the screen may sleep again", page.evaluate("wake === null"))
+    fits("4_done")
     raw = page.evaluate("allRows().then(r => JSON.stringify(r))")
-    ok("only encrypted answers are stored on the phone", "audio" not in raw and "answers" not in raw and '"sealed"' in raw)
-    with page.expect_download() as dl:
-        page.click("#send")
-    f1 = WORK / "home" / "inbox" / "first.txt"
-    dl.value.save_as(f1)
-    page.wait_for_selector("#home:not([hidden])")
-    ok("nothing left to send afterwards", page.is_hidden("#homeSend"))
+    ok("only encrypted recordings are stored and sent", all("clips" not in x and '"ct"' in x for x in (raw, (box / uploads[1]).read_text())))
 
-    # after midnight still counts as the evening before
-    page.clock.set_system_time("2026-03-12T01:30:00")
-    page.reload()
-    page.wait_for_selector("#home:not([hidden])")
-    page.click("#tooTired")
-    page.wait_for_selector("#done:not([hidden])")
-    page.click("#doneHome")
-    # next morning, yesterday was missed
-    page.clock.set_system_time("2026-03-13T08:00:00")
-    page.reload()
-    page.wait_for_selector("#dayPick:not([hidden])")
-    ok("a missed evening is offered next morning", page.get_attribute("[data-day=yesterday]", "aria-pressed") == "true")
-    page.screenshot(path=SHOTS / "6_morning.png")
+    # add more, with no connection; a phone call interrupts
+    mode["now"] = "offline"
     page.click("#start")
-    listening(1)
-    ok("and the question says yesterday", "yesterday" in page.inner_text("#question"))
-    page.click("#scoreGrid button:nth-child(10)")                     # tap 9
-    listening(2)
-    page.wait_for_timeout(300)
-    page.click("#stopHere")
-    page.wait_for_selector("#done:not([hidden])")
+    until("phase === 'listening'")
+    ok("questions are not read the second time", page.evaluate("localStorage.getItem('checkin-heard')") == "1")
+    page.wait_for_timeout(2500)
+    page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true}); document.dispatchEvent(new Event('visibilitychange'))")
+    until("phase === 'paused'")
+    page.evaluate("Object.defineProperty(document, 'hidden', {value: false, configurable: true})")
+    fits("5_paused")
+    page.click("#more")
+    until("phase === 'listening'")
+    page.wait_for_timeout(2000)
+    page.click("#finish")
+    until("document.getElementById('note').textContent.startsWith('Saved. It will send later')")
+    ok("no connection: kept on the phone", len(uploads) == 2)
+    mode["now"] = "ok"
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    until("document.getElementById('note').textContent === 'Sent'")
+    ok("sent by itself once the connection is back", len(uploads) == 3)
 
-    # closing the share sheet must not mark anything as sent; a finished share must
-    page.evaluate("Object.defineProperty(navigator, 'canShare', {value: () => true, configurable: true}); Object.defineProperty(navigator, 'share', {value: () => Promise.reject(new DOMException('', 'AbortError')), configurable: true})")
-    page.click("#send")
+    # nothing heard
+    page.click("#start")
+    until("phase === 'listening'")
+    page.evaluate("analyser = { getByteTimeDomainData: (a) => a.fill(128) }; clip.peak = 0; 0")
     page.wait_for_timeout(300)
-    ok("closing the share sheet keeps them unsent", page.evaluate("allRows().then(r => r.filter(x => !x.sentAt).length)") == 2)
-    page.evaluate("Object.defineProperty(navigator, 'share', {value: async (d) => { window.shared = await d.files[0].text(); }, configurable: true})")
-    page.click("#send")
-    page.wait_for_selector("#home:not([hidden])")
-    (WORK / "home" / "inbox" / "second.txt").write_text(page.evaluate("window.shared"))
-    ok("a finished share marks them sent", page.evaluate("allRows().then(r => r.filter(x => !x.sentAt).length)") == 0)
+    page.click("#finish")
+    on("message")
+    ok("silence is noticed, not saved", page.inner_text("#messageTitle") == "I did not hear you" and page.evaluate("allRows().then(r => r.length)") == 2)
+    fits("6_not_heard")
+    # he talks, then forgets to press Done
+    page.click("#messageMain")
+    until("phase === 'listening'")
+    page.wait_for_timeout(1500)
+    page.evaluate("analyser = { getByteTimeDomainData: (a) => a.fill(128) }; 0")
+    page.clock.fast_forward(60000)
+    page.wait_for_timeout(200)
+    still = page.evaluate("phase")
+    page.clock.fast_forward(20000)
+    on("home")
+    until("document.getElementById('note').textContent === 'Sent'")
+    ok("a forgotten Done finishes by itself, but not during a long pause", still == "listening" and len(uploads) == 4, (still, uploads))
+
+    # the evening of the 11th is missed; next morning it is asked about first
+    page.clock.set_system_time("2026-03-12T08:00:00")
+    page.reload()
+    on("home")
+    ok("a missed evening is offered next morning", page.inner_text("#startDay") == "for yesterday")
+    page.screenshot(path=SHOTS / "7_morning.png")
+    page.click("#start")
+    until("phase === 'listening'")
+    page.wait_for_timeout(2500)
+    mode["now"] = "refused"
+    page.evaluate("access = null; 0")
+    page.click("#finish")
+    until("document.getElementById('note').textContent.includes('sending has stopped')")
+    ok("a cut-off connection says so", page.inner_text("#doneTitle") == "Yesterday is saved" and page.inner_text("#start") == "Now today")
+    fits("8_yesterday_saved")
+    mode["now"] = "ok"
+    page.clock.set_system_time("2026-03-13T01:30:00")
+    page.reload()
+    on("home")
+    ok("after midnight still counts as the evening before", page.evaluate("day") == "2026-03-12")
+    until("allRows().then(r => r.every(x => x.sentAt))")
 
     blocked = page.evaluate("fetch('https://example.com/').then(() => 'sent', () => 'blocked')")
-    ok("the browser blocks sending data to another site", blocked == "blocked")
-    ok("only the page's own files were requested", all(u.startswith((URL, "blob:")) for u in asked if "example.com" not in u), asked)
-    errors = [e for e in errors if "example.com" not in e and "Content Security Policy" not in e]
+    ok("the browser blocks sending to anywhere but Dropbox", blocked == "blocked")
+    others = [u for u in asked if not u.startswith((URL, "blob:", "https://api.dropboxapi.com/oauth2/token", "https://content.dropboxapi.com/2/files/upload")) and "example.com" not in u]
+    ok("no other site was contacted", not others, others)
+    errors = [e for e in errors if "example.com" not in e and "Content Security Policy" not in e and "Failed to load resource" not in e]
     ok("no page errors", not errors, errors)
 
-    # delete needs two taps, and works
+    # settings
     page.click("#openSettings")
-    page.screenshot(path=SHOTS / "7_settings.png")
+    on("settings")
+    page.screenshot(path=SHOTS / "9_settings.png", full_page=True)
+    page.evaluate("Object.defineProperty(navigator, 'canShare', {value: undefined, configurable: true}); 0")
+    with page.expect_download() as dl:
+        page.click("#byHand")
+    (WORK / "home" / "inbox" / "junk.txt").write_text("hello")
+    dl.value.save_as(WORK / "home" / "inbox" / "by_hand.txt")          # the same check-ins again, by hand
+    page.click("#disconnect")
+    until("armed === 'disconnect'")
+    page.click("#disconnect")
+    until("document.getElementById('sending').textContent === 'Not set up'")
     page.click("#wipe")
+    until("armed === 'wipe'")
     kept = page.evaluate("allRows().then(r => r.length)")
     page.click("#wipe")
     until("document.getElementById('settingsNote').textContent.includes('is deleted')")
-    ok("delete asks twice, then deletes", kept == 3 and page.evaluate("allRows().then(r => r.length)") == 0)
+    ok("turning off and deleting each ask twice", kept == 4 and page.evaluate("allRows().then(r => r.length)") == 0, kept)
 
-    # offline
     srv.shutdown()
     srv.server_close()
     page.reload()
-    page.wait_for_selector("#home:not([hidden])", timeout=15000)
+    on("home")
     ok("opens with no connection", True)
-
-    # PC side. Transcription is stood in for here; the audio itself is checked for real sound.
-    shutil.copy(f1, f1.with_name("sent_twice.txt"))
-    (f1.parent / "junk.txt").write_text("hello")
-    real = pc.whisper()
-    problems = pc.run(real or (lambda path: {"text": "About a six. I slept badly, and took my albuterol at noon.", "unsure": False}))
-    ok("a stray file is reported, not fatal", problems == ["junk.txt: not a check-in file"], problems)
-    clips = sorted((WORK / "home" / "audio").iterdir())
-    import base64
-    sound = page.evaluate("""async (list) => { const c = new AudioContext(); const out = [];
-        for (const b of list) { try { const a = await c.decodeAudioData(bytes(b).buffer); const d = a.getChannelData(0); out.push([a.duration, d.reduce((m, v) => Math.max(m, Math.abs(v)), 0)]); } catch (e) { out.push([0, 0]); } } return out; }""",
-                          [base64.b64encode(q.read_bytes()).decode() for q in clips])
-    long = [(q.name, s) for q, s in zip(clips, sound) if s[0] > 2]
-    print('   ', [(q.name[20:], q.stat().st_size, round(s[0], 1), round(s[1], 2)) for q, s in zip(clips, sound)])
-    ok("unlocked recordings play and contain sound", len(long) == 3 and all(s[1] > 0.05 for _, s in long))
     ctx.close()
 
+(WORK / "home" / "settings.json").write_text(json.dumps({"dropbox_folder": str(box)}))
+real = pc.whisper() if "--whisper" in sys.argv else None              # slower: about 10 seconds a clip
+problems = pc.run(real or (lambda path: {"text": "Breathing was about a four. Tiredness, maybe a seven. I took an extra albuterol around three. I slept badly.", "unsure": False}), today=pc.date(2026, 3, 12))
+ok("a stray file is reported, not fatal", problems == ["junk.txt: not a check-in file"], problems)
 import duckdb
-t = duckdb.sql(f"SELECT * FROM '{(WORK / 'home' / 'days.parquet').as_posix()}' ORDER BY day LIMIT 3").df()
-print(t.iloc[:, :12].to_string())
-print("transcribed by:", "Whisper" if real else "a stand-in (speech model not installed)")
-ok("days are right", list(t.day.astype(str).str[:10]) == ["2026-03-10", "2026-03-11", "2026-03-12"] and list(t.status) == ["complete", "too_tired", "partial"])
-ok("tapped and spoken scores land in the table", list(t.breathing_0_10.astype(object))[0::2] == [4, 9] and t.fatigue_0_10[0] == 6 and t.fatigue_source[0] == "spoken")
-ok("medicine and sleep are picked out", t.medicines_mentioned[0] == "albuterol" and bool(t.mentions_sleep[0]) and bool(t.medicines_as_usual[0]))
-ok("the morning entry is marked late", bool(t.recorded_late[2]) and not bool(t.recorded_late[1]))
+t = duckdb.sql(f"SELECT * FROM '{(WORK / 'home' / 'days.parquet').as_posix()}' ORDER BY day").df()
+print("transcribed by:", "Whisper" if real else "a stand-in")
+for q in duckdb.sql(f"SELECT day::VARCHAR, seconds, words FROM '{(WORK / 'home' / 'answers.parquet').as_posix()}'").fetchall():
+    print("   ", q)
+print(t[["day", "status", "breathing_0_10", "fatigue_0_10", "medicines_as_usual", "medicines_mentioned", "needs_check"]].to_string())
+ok("days are right", list(t.day.astype(str).str[:10]) == ["2026-03-10", "2026-03-11", "2026-03-12"] and list(t.status) == ["complete", "complete", "missing"] and t.n_checkins[0] == 3)
+ok("scores land in the right columns", (t.breathing_0_10[0], t.fatigue_0_10[0]) == (4, 7) and t.fatigue_source[0] == "spoken")
+ok("medicine and sleep are picked out", t.medicines_mentioned[0] == "albuterol" and bool(t.mentions_sleep[0]) and not bool(t.medicines_as_usual[0]))
+ok("the morning entry is marked late", bool(t.recorded_late[1]) and not bool(t.recorded_late[0]))
 print(f"{sum(checks)} of {len(checks)} passed")
 sys.exit(0 if all(checks) else 1)

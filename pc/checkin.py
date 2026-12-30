@@ -2,12 +2,13 @@
 
     python pc/checkin.py setup     once: make the key pair and the private folder
     python pc/checkin.py model     once: download the speech model (the only step that uses the internet)
-    python pc/checkin.py run       unlock new files in the inbox, transcribe them, rebuild the tables
+    python pc/checkin.py connect   once: set up automatic sending from the phone, through a Dropbox folder
+    python pc/checkin.py run       unlock new check-ins, transcribe them, rebuild the tables
     python pc/checkin.py show      print the most recent days
 
 Everything personal lives in one folder outside Dropbox (default: <your user folder>/HealthCheckin):
     private_key.pem   opens the recordings. Lose it and unopened recordings are gone. Keep a backup.
-    inbox/            put the files you are sent here
+    inbox/            files sent by hand go here (automatic ones are read from the Dropbox folder)
     entries/ audio/ transcripts/
     days.parquet      one row per day      answers.parquet   one row per answer, with the words used
     medicines.txt     one medicine per line: name = other name, brand name
@@ -27,6 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("CHECKIN_HOME") or Path.home() / "HealthCheckin")
 MODEL = "large-v3-turbo"
+PAGE = "https://profasaf.github.io/evening-checkin/"
 SYNCED = ("dropbox", "onedrive", "google drive", "icloud")
 EXT = {"audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg", "audio/aac": "aac"}
 
@@ -79,6 +81,84 @@ def load_key():
             sys.exit("That passphrase did not open the key.")
 
 
+# ---------- automatic sending ----------
+def post(url, data, headers=None):
+    import urllib.request
+    import urllib.error
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers or {}), timeout=30) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        sys.exit(f"Dropbox said no ({e.code}): {e.read().decode(errors='replace')[:300]}")
+
+
+def settings():
+    f = HOME / "settings.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def dropbox_apps():
+    """The Apps folder of each Dropbox on this PC, whether or not it exists yet."""
+    info = Path(os.environ.get("LOCALAPPDATA", "")) / "Dropbox" / "info.json"
+    return [Path(v["path"]) / "Apps" for v in json.loads(info.read_text(encoding="utf-8")).values()] if info.exists() else []
+
+
+def connect(ask=input, open_file=None, wait=60):
+    """Get a key that can add files to one Dropbox folder, but not read them, and hand it to the phone as a QR code."""
+    import hashlib
+    import secrets
+    import urllib.parse
+    import webbrowser
+    import segno
+    check_private(HOME)
+    if not (HOME / "private_key.pem").exists():
+        sys.exit("First run: python pc/checkin.py setup")
+    app = ask("App key of your Dropbox app (from its Settings page): ").strip()
+    if not re.fullmatch(r"[a-z0-9]{10,20}", app):
+        sys.exit("That does not look like an app key: it is about 15 small letters and digits. (Not the app secret.)")
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    url = "https://www.dropbox.com/oauth2/authorize?" + urllib.parse.urlencode({
+        "client_id": app, "response_type": "code", "token_access_type": "offline", "scope": "files.content.write",
+        "code_challenge": challenge, "code_challenge_method": "S256"})
+    (open_file or webbrowser.open)(url)
+    print(f"A Dropbox page is opening. Allow the app, then copy the code it shows.\n  (If nothing opened: {url})")
+    got = post("https://api.dropboxapi.com/oauth2/token", urllib.parse.urlencode({
+        "grant_type": "authorization_code", "code": ask("Code from Dropbox: ").strip(), "code_verifier": verifier, "client_id": app}).encode())
+    scopes = set(got.get("scope", "").split())
+    if "files.content.write" not in scopes or "files.content.read" in scopes:
+        sys.exit(f"Stopped: the phone should be able to add files and not read them, but Dropbox granted: {', '.join(sorted(scopes)) or 'nothing'}.\n"
+                 "In the app's Permissions tab, tick files.content.write, press Submit, then run this again.")
+    empty = json.dumps({"format": "evening-checkin", "v": 1, "entries": []}).encode()
+    name = f"connected-{secrets.token_hex(4)}.txt"
+    post("https://content.dropboxapi.com/2/files/upload", empty, {
+        "Authorization": "Bearer " + got["access_token"], "Content-Type": "application/octet-stream",
+        "Dropbox-API-Arg": json.dumps({"path": "/" + name, "mode": "overwrite", "mute": True})})
+    print("Dropbox works. Waiting for the new folder to appear on this PC...", flush=True)
+    folder = None
+    for _ in range(max(1, wait)):
+        if any((a.parent / name).exists() for a in dropbox_apps()):
+            sys.exit("Stopped: this app can reach your whole Dropbox. Make a new one and choose 'App folder', then run this again.")
+        folder = next((p.parent for a in dropbox_apps() if a.exists() for p in a.glob(f"*/{name}")), None)
+        if folder:
+            break
+        time.sleep(1)
+    if not folder:
+        folder = Path(ask("It has not appeared yet. Paste the folder's path, usually Dropbox\\Apps\\<app name>: ").strip().strip('"'))
+        if not folder.is_dir():
+            sys.exit("That folder does not exist. Nothing was changed.")
+    (HOME / "settings.json").write_text(json.dumps({**settings(), "dropbox_folder": str(folder)}, indent=1), encoding="utf-8")
+    code = base64.urlsafe_b64encode(json.dumps({"k": app, "r": got["refresh_token"]}, separators=(",", ":")).encode()).decode().rstrip("=")
+    png = HOME / "scan_with_phone.png"
+    try:
+        segno.make(f"{PAGE}#connect={code}", error="m").save(str(png), scale=8, border=4)
+        (open_file or os.startfile)(str(png))
+        ask(f"Check-ins will arrive in {folder}\nPoint the iPhone's camera at the picture that opened, and tap the link. When the phone says Connected, press Enter here: ")
+    finally:
+        png.unlink(missing_ok=True)                         # the picture is a key to the folder, so it does not stay around
+    print("Done. The picture has been deleted.")
+
+
 # ---------- unlock ----------
 def unlock(item, key):
     from cryptography.hazmat.primitives import hashes
@@ -94,11 +174,20 @@ def unlock(item, key):
 
 
 def ingest(key):
-    """Unlock every file in the inbox. Returns (new or updated entries, problems)."""
-    new, problems = 0, []
-    for f in sorted((HOME / "inbox").iterdir()):
+    """Unlock every new file in the inbox and the Dropbox folder. Returns (new or updated entries, problems)."""
+    new, problems, files = 0, [], list((HOME / "inbox").iterdir())
+    auto = settings().get("dropbox_folder")
+    if auto and Path(auto).is_dir():
+        files += Path(auto).glob("*.txt")
+    elif auto:
+        problems.append(f"the Dropbox folder is missing: {auto}")
+    have = {p.stem: json.loads(p.read_text(encoding="utf-8"))["rev"] for p in (HOME / "entries").glob("*.json")}
+    for f in sorted(files):
         if not f.is_file():
             continue
+        known = re.fullmatch(r"([0-9a-f-]{36})-(\d+)", f.stem)
+        if known and have.get(known[1], -1) >= int(known[2]):
+            continue                                        # unlocked before; no need to open it again
         try:
             data = json.loads(f.read_text(encoding="utf-8-sig"))
             assert data["format"] == "evening-checkin"
@@ -205,6 +294,97 @@ def parse_score(text):
     return (float(vals[0]), None) if vals[0] <= 10 else (None, "number above 10")
 
 
+BREATH = r"breath\w*|lungs?|wheez\w*|winded"
+TIRED = r"tired\w*|fatigue\w*|exhaust\w*|worn out|sleepy|sleepiness"
+MEDS = r"medicines?|medications?|meds|pills?|tablets?|dose[sd]?|inhalers?|nebuli[sz]er|puffs?|took|takes?|taken|taking|used|skipped|prescri\w*"
+OTHER = r"sle(?:ep|pt)|woke|awake|nap(?:ped)?|walk\w*|ate|drank|energy|pain|oxygen|sat(?:s|uration)|heart rate|pulse|temperature|weigh\w*"
+UNIT = (r"mg|milligrams?|mcg|micrograms?|ml|puffs?|pills?|tablets?|capsules?|doses?|times?|hours?|hrs?|minutes?|mins?|seconds?|days?|nights?|weeks?|months?|years?|"
+        r"o'?clock|[ap]\.?m\b|percent|%|flights?|blocks?|miles?|steps?|stairs|feet|pounds|degrees|people|cups?|glasses|drinks?|more|extra|of|thing|or so (?:minutes|hours)|:\d")
+
+
+# what may come right after a score. "A six, ..." and "a six today" pass; "two kids" does not
+NEXT = (r"\s*(?:$|[.,;!?)-]|(?:and|or|but|so|then|today|tonight|yesterday|overall|now|right|maybe|probably|i|i'd|i'm|for|on|in|at|with|when|after|before|because|cause|most|all|"
+        r"this|the|just|again|too|also|though|which|if|until|during|by|no|not|yeah|um|uh|as|it|my|ish|or so|same|nothing)\b)")
+
+
+def parse_talk(text, meds=None):
+    """Split one stretch of talking into the four answers. Whatever is unclear stays empty, with a reason."""
+    t = re.sub(r"\s+", " ", (text or "").lower().replace("\u2019", "'"))
+    t = re.sub(r"\b(?:zero|0|one|1)\s*(?:to|-)\s*(?:ten|10)\b", " ", t)              # the scale itself, "0 to 10"
+    t = re.sub(r"\s*(?:out\s+of|/)\s*(?:10|ten)\b", "", t)
+    t = re.sub(r"\b(\d+|" + "|".join(NUM) + r")\s+and a half\b", lambda m: f"{NUM.get(m[1], m[1])}.5", t)
+    names = "|".join(re.escape(n) for ns in (meds or {}).values() for n in ns)
+    num = r"(?<![\d.:$])(?:\d+(?:\.\d+)?|" + "|".join(NUM) + r")(?![\d:]|\.\d)\b"
+    value = lambda w: float(NUM.get(w, w))
+    found, loose, where = {"breathing": [], "fatigue": []}, [], {}
+    topic_words = {"breathing": BREATH, "fatigue": TIRED, "medicines": MEDS + ("|" + names if names else ""), "other": OTHER}
+    pat = re.compile(rf"(?P<pre>{num})\s+(?:for|on|with|in)\s+(?:my\s+|the\s+)?(?:(?P<pre_breathing>{BREATH})|(?P<pre_fatigue>{TIRED}))\b|"
+                     + "|".join(rf"(?P<{k}>\b(?:{v})\b)" for k, v in topic_words.items()) + rf"|(?P<num>{num})|(?P<end>[.?!](?:\s|$))")
+    topic, used = None, False
+    for m in pat.finditer(t):
+        kind = m.lastgroup if m["pre"] is None else "pre"
+        if kind == "pre":                                   # "a six for breathing"
+            q = "breathing" if m["pre_breathing"] else "fatigue"
+            found[q].append(value(m["pre"]))
+            where.setdefault(q, m.start())
+            topic, used = q, True
+        elif kind == "end":
+            if re.match(r"\s*(?:no|nope|wait|actually|sorry|i mean|make that|or|maybe)\b[\s,]", t[m.end():]):
+                continue                                    # "Six. No, seven." is still about the same thing
+            if used or topic in ("medicines", "other"):     # "Breathing? A six." carries over; a finished answer does not
+                topic, used = None, False
+        elif kind == "num":
+            w, before, after = m["num"], t[:m.start()], t[m.end():]
+            if re.match(rf"[\s-]*(?:{UNIT})(?![a-z])", after) or re.search(r"\b(?:at|until|till|by|since)\s+$", before) or value(w) > 10:
+                continue
+            if not re.match(rf"{NEXT}|\s*(?:{BREATH}|{TIRED}|{topic_words['medicines']})\b", after):
+                continue
+            if w == "one" and not re.search(r"\b(?:an?|was|is|say|it's|about|maybe|like|breathing|tiredness|tired|fatigue)[\s,:]+$", before):
+                continue                                    # "a bad one", "no one"
+            if topic in found:
+                found[topic].append(value(w))
+                where.setdefault(topic, m.start())
+                used = True
+            elif topic is None:
+                loose.append((m.start(), value(w)))
+        else:
+            topic, used = kind, False
+    out = {"check": [], "why": {}}
+    for q in found:
+        vals = sorted(set(found[q]))
+        if len(vals) == 1:
+            out[q] = (vals[0], "spoken")
+        elif vals:
+            out["why"][q] = "more than one number"
+    # numbers without a label count only if they fit the order on the screen: breathing first, then tiredness
+    open_q = [q for q in found if not found[q]]
+    if len(open_q) == 2 and len(loose) == 2:
+        out["breathing"], out["fatigue"] = (loose[0][1], "by order"), (loose[1][1], "by order")
+    elif len(open_q) == 1 and len(loose) == 1:
+        q, other = open_q[0], next(k for k in found if k not in open_q)
+        if (loose[0][0] < where[other]) == (q == "breathing"):
+            out[q] = (loose[0][1], "by order")
+    for q in found:
+        if q not in out:
+            out["why"].setdefault(q, "not sure which number" if loose else "no number heard")
+    if not open_q and loose:
+        out["check"].append("another number was said too")
+    if re.search(rf"\benergy\b[^.?!]*?{num}", t) and "fatigue" not in out:
+        out["why"]["fatigue"] = "gave a number for energy, which runs the other way"
+    # medicines
+    parts = [s.strip() for s in re.split(r"(?<=[.?!;])\s+", re.sub(r"\s+", " ", text or "")) if s.strip()]
+    about = re.compile(rf"\b(?:{topic_words['medicines']})\b|^(?:the )?same\b|\bno (?:other )?changes?\b|\bas usual\b", re.I)
+    med = [s for s in parts if about.search(s)]
+    same = change = False
+    for s in med:
+        s2, n = re.subn(r"\b(?:no|not|nothing|didn't|did not|haven't|without)\s+(?:any\s+)?(?:extra|miss\w*|skip\w*|forg[eo]t\w*|chang\w*|new|different)\b", " ", s.lower())
+        same |= bool(n) or bool(re.search(r"\b(?:same|usual|normal|no (?:other )?changes?)\b", s2))
+        change |= bool(re.search(r"\b(?:extra|miss\w*|skip\w*|forgot\w*|instead|didn't|did not|stopp?\w*|start\w*|new|doubled?|ran out|twice|more|less|different|took|used|another)\b", s2))
+    out["as_usual"] = False if change else True if same else None
+    out["medicine_note"] = " ".join(med) or None
+    return out
+
+
 def find_medicines(text, meds):
     """(certain, guesses). A guess is a near-miss spelling, such as 'albuteral'. Mentioned does not mean taken."""
     words = re.findall(r"[a-z0-9-]+", (text or "").lower())
@@ -241,15 +421,13 @@ def build(today=None):
     entries = sorted((json.loads(p.read_text(encoding="utf-8")) for p in (HOME / "entries").glob("*.json")), key=lambda e: e["started_at"])
     if not entries:
         return None
-    answers, days = [], {}
+    answers, days, order = [], {}, ["too_tired", "partial", "complete"]
     for e in entries:
         d = days.setdefault(e["day"], {"day": e["day"], "status": "too_tired", "n_checkins": 0, "check": []})
         d["n_checkins"] += 1
         d["recorded_late"] = d.get("recorded_late", False) or e["late"]
         d["recorded_at"] = e["started_at"]
-        rank = ["too_tired", "partial", "complete"]
-        d["status"] = max(d["status"], e["status"], key=rank.index)
-        d["said_too_tired"] = d.get("said_too_tired", False) or e["status"] == "too_tired"
+        d["status"] = max(d["status"], e["status"], key=order.index)
         for a in e["answers"]:
             text, unsure, waiting = [], False, False
             for c in a.get("clips", []):
@@ -266,7 +444,25 @@ def build(today=None):
                             "unsure": unsure, "not_transcribed": waiting, "seconds": sum(c["seconds"] for c in a.get("clips", [])),
                             "files": "; ".join(c["file"] for c in a.get("clips", []))})
             if waiting and tap is None:
-                d["check"].append(f"{q}: not transcribed yet")
+                d["check"].append("not transcribed yet" if q == "all" else f"{q}: not transcribed yet")
+            if q == "all":                                  # one recording with all four answers
+                if not text:
+                    if not waiting:
+                        d["check"].append("no words heard")
+                    continue
+                got = parse_talk(text, meds)
+                for k in ("breathing", "fatigue"):
+                    if k in got and not (got[k][1] == "by order" and f"{k}_0_10" in d):      # loose numbers never replace a labeled answer
+                        d[f"{k}_0_10"], d[f"{k}_source"] = got[k]
+                        d.setdefault("why", {}).pop(k, None)
+                    elif f"{k}_0_10" not in d and k in got["why"]:
+                        d.setdefault("why", {})[k] = got["why"][k]
+                if got["as_usual"] is not None:             # any change that day outweighs "same as usual"
+                    d["medicines_as_usual"] = got["as_usual"] and d.get("medicines_as_usual") is not False
+                for col, new in (("medicine_note", got["medicine_note"]), ("day_note", text)):
+                    d[col] = " / ".join(x for x in (d.get(col), new) if x) or None
+                d["check"] += got["check"] + (["parts were hard to hear"] if unsure else [])
+                continue
             if q in ("breathing", "fatigue"):
                 if tap is not None:
                     score, why, src = float(tap), None, "tapped"
@@ -281,8 +477,8 @@ def build(today=None):
                 else:
                     d["check"].append(f"{q}: {why}")
                 continue
-            if tap is not None:
-                d["medicines_as_usual" if q == "medicines" else "nothing_to_add"] = True
+            if tap is not None and q == "medicines":
+                d["medicines_as_usual"] = True
             if tap is None and text:
                 if q == "medicines":
                     d["medicines_as_usual"] = False
@@ -295,19 +491,20 @@ def build(today=None):
     for n in range((last - first).days + 1):
         k = (first + timedelta(n)).isoformat()
         d = days.get(k, {"day": k, "status": "missing", "n_checkins": 0, "check": []})   # a skipped day is data too
+        d["check"] += [f"{q}: {why}" for q, why in d.get("why", {}).items()]
         words = " ".join(x for x in (d.get("medicine_note"), d.get("day_note")) if x)
         sure, guess = find_medicines(words, meds)
         r = {c: d.get(c) for c in ("day", "status", "breathing_0_10", "breathing_source", "fatigue_0_10", "fatigue_source", "medicines_as_usual", "medicine_note")}
-        r |= {"medicines_mentioned": "; ".join(sure) or None, "medicines_maybe": "; ".join(guess) or None, "day_note": d.get("day_note"), "nothing_to_add": d.get("nothing_to_add")}
+        r |= {"medicines_mentioned": "; ".join(sure) or None, "medicines_maybe": "; ".join(guess) or None, "day_note": d.get("day_note")}
         for t, rx in TOPICS.items():                        # blank = no words to search, which is not the same as "no"
             r[f"mentions_{t}"] = bool(re.search(rf"\b(?:{rx})\b", words, re.I)) if words else None
-        r |= {"said_too_tired": d.get("said_too_tired"), "recorded_late": d.get("recorded_late"), "recorded_at": d.get("recorded_at"), "n_checkins": d["n_checkins"],
+        r |= {"recorded_late": d.get("recorded_late"), "recorded_at": d.get("recorded_at"), "n_checkins": d["n_checkins"],
               "needs_check": "; ".join(d["check"]) or None}
         rows.append(r)
     con = duckdb.connect()
     day_df, ans_df = pd.DataFrame(rows), pd.DataFrame(answers, columns=["day", "entry_id", "question", "tapped", "words", "unsure", "not_transcribed", "seconds", "files"])
     for c in day_df.columns:
-        if c.startswith("mentions_") or c in ("medicines_as_usual", "nothing_to_add", "said_too_tired", "recorded_late"):
+        if c.startswith("mentions_") or c in ("medicines_as_usual", "recorded_late"):
             day_df[c] = day_df[c].astype("boolean")
         elif c.endswith("_0_10"):
             day_df[c] = day_df[c].astype("float64")
@@ -373,5 +570,5 @@ def get_model():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["setup", "model", "run", "show"])
-    {"setup": setup, "model": get_model, "run": run, "show": show}[ap.parse_args().command]()
+    ap.add_argument("command", choices=["setup", "model", "connect", "run", "show"])
+    {"setup": setup, "model": get_model, "connect": connect, "run": run, "show": show}[ap.parse_args().command]()

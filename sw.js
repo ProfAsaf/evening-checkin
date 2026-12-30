@@ -1,6 +1,6 @@
 /* Offline copy of the page. Newest version when online, cached copy otherwise.
    It only ever stores the page's own files, never recordings. */
-const CACHE = 'checkin-v1';
+const CACHE = 'checkin-v2';
 const CORE = ['./', './index.html', './style.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png'];
 self.addEventListener('install', (e) => e.waitUntil((async () => {
   const cache = await caches.open(CACHE);

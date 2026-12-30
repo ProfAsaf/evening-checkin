@@ -3,3 +3,4 @@ duckdb
 pandas
 pyarrow
 faster-whisper>=1.2
+segno
