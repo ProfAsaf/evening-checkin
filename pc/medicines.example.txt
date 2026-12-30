@@ -1,0 +1,4 @@
+# One medicine per line. After "=", list other names they might say, separated by commas.
+# These are examples: replace them.
+albuterol = ventolin, rescue inhaler
+prednisone

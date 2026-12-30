@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The browser enforces this line: the page may only load its own files, and has nowhere to send data. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-title" content="Check-in">
+<meta name="theme-color" content="#10181b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f6f3" media="(prefers-color-scheme: light)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>Evening check-in</title>
+</head>
+<body>
+
+<main id="home" class="screen" hidden>
+  <div class="top">
+    <p id="homeDate" class="quiet"></p>
+    <button id="openSettings" class="link">Settings</button>
+  </div>
+  <div class="middle">
+    <h1 id="homeTitle">Evening check-in</h1>
+    <p id="homeText" class="lead"></p>
+    <div id="dayPick" class="seg" role="group" aria-label="Which day is this for?" hidden>
+      <button data-day="yesterday">Yesterday</button>
+      <button data-day="today">Today</button>
+    </div>
+  </div>
+  <div class="bottom">
+    <button id="start" class="main">Start</button>
+    <button id="tooTired" class="second">Too tired</button>
+    <button id="homeSend" class="second" hidden></button>
+    <p class="quiet small">This is a diary. Nobody is watching it live. If your breathing is suddenly worse, call your doctor or emergency services.</p>
+  </div>
+</main>
+
+<main id="ask" class="screen" hidden>
+  <div class="top">
+    <p id="step" class="quiet"></p>
+    <button id="stopHere" class="link">Stop here</button>
+  </div>
+  <div class="middle">
+    <h1 id="question" tabindex="-1"></h1>
+    <p id="hint" class="lead"></p>
+    <div id="scores" hidden>
+      <div id="scoreGrid"></div>
+      <div class="ends quiet small"><span id="lowEnd"></span><span id="highEnd"></span></div>
+    </div>
+  </div>
+  <div class="bottom">
+    <div class="listening"><div id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><p id="micText" class="quiet" role="status"></p></div>
+    <button id="quick" class="second" hidden></button>
+    <button id="next" class="main">Next</button>
+  </div>
+</main>
+
+<main id="done" class="screen" hidden>
+  <div class="top"></div>
+  <div class="middle">
+    <h1 id="doneTitle">Saved</h1>
+    <p id="doneText" class="lead"></p>
+  </div>
+  <div class="bottom">
+    <button id="send" class="main">Send</button>
+    <button id="doneHome" class="second">Not now</button>
+  </div>
+</main>
+
+<main id="trouble" class="screen" hidden>
+  <div class="top"></div>
+  <div class="middle">
+    <h1 id="troubleTitle"></h1>
+    <p id="troubleText" class="lead"></p>
+  </div>
+  <div class="bottom">
+    <button id="troubleRetry" class="main">Try again</button>
+    <button id="troubleHome" class="second">Back</button>
+  </div>
+</main>
+
+<main id="settings" class="screen" hidden>
+  <div class="top"><h1>Settings</h1><button id="closeSettings" class="link">Close</button></div>
+  <div class="middle list">
+    <label class="row"><span>Read the questions aloud</span><input id="aloud" type="checkbox"></label>
+    <button id="resend" class="row"><span>Send everything again</span></button>
+    <button id="wipe" class="row danger"><span>Delete everything on this phone</span></button>
+    <p id="settingsNote" class="quiet" role="status"></p>
+    <h2>Where your voice goes</h2>
+    <p class="quiet">Each answer is locked (encrypted) on this phone as soon as you finish it. Only the person you send it to has the key, so nobody else can open it, even if the file goes astray. This page has no server and cannot send anything by itself: recordings leave only when you press Send.</p>
+  </div>
+  <div class="bottom"></div>
+</main>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

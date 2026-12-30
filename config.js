@@ -1,0 +1,3 @@
+/* The public half of the key. It can only LOCK recordings, so it is safe to publish.
+   "python pc/checkin.py setup" fills it in. The private half never goes in this folder. */
+window.CHECKIN_PUBLIC_KEY = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAjCUptT94MZ+AhshpSjEGDalt4x8UO/YtMCqhZrCtxO2lexPBlHZd/GT8wpbvyeOvs/Uvq9znkGpqTG1iJh6nMzLLQ6CHIw7kxhgxc+uzZCLfx73y+wCap3xmCHHR1zInnrY5ThzPGjzlhQb0a+4Pmd/sspHZSdb+gN9vH63SKrWKFhOoPU+W2k3yfpjTscOl1BNoKSY/qoBqKtZKFOcIX8gSDzzAizeF7UIFGZ/8VXUSsFbubsPfCre9V4AtLbFYH5YMoi8rl0lhcnTIL/E0A+egiL1HaEMNSd8MVedTQ1lWIU0M3xq+1S7AnJZTKZ9rXsTFbLkAA+GuXTms5ZPqPFU32wR5qN3CLxkadSS/K2Y6ez0oD5WDPhkGhHseUqXGS6rmN7CPsnuoMJMVqh/3kGkoGqvPqkeIrahLxkpu1qg5q7KX1Nlz+GzuuGipON7ZLMrn++6YJvK6T0HMxEU6mMuFVkEVvDNVA7yfEsmOu7d9OsZAGhAAhMqIPx5iSCtnAgMBAAE=";

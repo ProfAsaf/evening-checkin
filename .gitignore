@@ -1,0 +1,14 @@
+# Nothing personal belongs in this folder. This is a second line of defence.
+*.pem
+*.key
+*.m4a
+*.mp4
+*.webm
+*.wav
+*.parquet
+*.txt
+!pc/requirements.txt
+!pc/medicines.example.txt
+.claude/
+__pycache__/
+.pytest_cache/
