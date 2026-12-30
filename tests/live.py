@@ -8,7 +8,7 @@ from _site import SHOTS, chrome, done, ok, serve, speak
 from playwright.sync_api import sync_playwright
 
 wav, at = speak([0.8, "Breathing was about a six.", 1.2, "Tiredness, maybe a seven.", 1.2, "I took an extra albuterol around three.", 1.2,
-                 "I walked for twenty minutes, pretty slow.", 1.2, "My oxygen was ninety four.", 1.2, "I slept badly.", 5.0,
+                 "I walked for thirty minutes at twenty minute pace.", 1.2, "My oxygen was ninety four.", 1.2, "I slept badly.", 5.0,
                  "Four.", 4.0, "Nothing else.", 3.0])
 srv, URL = serve()
 with sync_playwright() as p:
@@ -40,7 +40,7 @@ with sync_playwright() as p:
     t0 = time.time()
     page.screenshot(path=SHOTS / "live0.png")
     shown = {}
-    want = {"breathing": "6", "fatigue": "7", "medicines": "I took an extra albuterol around 3", "exercise": "20 min, easy", "oxygen": "94%", "sleep": "Trouble"}
+    want = {"breathing": "6", "fatigue": "7", "medicines": "I took an extra albuterol around 3", "exercise": "30 min, 20 min/mile", "oxygen": "94%", "sleep": "Trouble"}
     while time.time() - t0 < at[6] - 2.2:
         for q, a in table().items():
             if a == want.get(q) and q not in shown:

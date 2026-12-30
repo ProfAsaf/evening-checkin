@@ -311,7 +311,7 @@ def understand(checkins):
 
 def same(a, b):
     """Do two readings of an answer agree on the part that gets analyzed?"""
-    keys = ("value", "minutes", "pace", "checked", "low", "high", "trouble", "hours")
+    keys = ("value", "minutes", "pace", "mile", "checked", "low", "high", "trouble", "hours")
     return all(a.get(k) == b.get(k) for k in keys)
 
 
@@ -354,7 +354,10 @@ def joined(q, old, new):
     if q == "exercise":
         again = old.get("minutes") == new.get("minutes") and not re.search(r"\b(?:another|again|more|second|later|then|afternoon|evening|tonight)\b", new.get("text", ""), re.I)
         out["minutes"] = old.get("minutes") if again else (old.get("minutes") or 0) + (new.get("minutes") or 0) or None        # the same length twice is most likely the same walk
-        out["pace"] = old["pace"] if old.get("pace") == new.get("pace") else "mixed"
+        a, b = old.get("pace"), new.get("pace")
+        out["pace"] = "mixed" if a and b and a != b else a or b
+        if old.get("mile") and new.get("mile") and old.get("minutes") and new.get("minutes"):      # total time over total distance
+            out["mile"] = round((old["minutes"] + new["minutes"]) / (old["minutes"] / old["mile"] + new["minutes"] / new["mile"]), 1)
     return out
 
 
@@ -430,7 +433,8 @@ def build(today=None):
         r = {"day": k, "status": d["status"], "breathing_0_10": v("breathing"), "fatigue_0_10": v("fatigue"),
              "medicines_as_usual": None if v("medicines") is None else v("medicines") == "same", "medicine_note": v("medicines", "text"),
              "medicines_mentioned": "; ".join(sure) or None, "medicines_maybe": "; ".join(guess) or None,
-             "exercised": part("exercise", "value"), "exercise_minutes": part("exercise", "minutes"), "exercise_pace": part("exercise", "pace"), "exercise_note": part("exercise", "text"),
+             "exercised": part("exercise", "value"), "exercise_minutes": part("exercise", "minutes"), "exercise_pace": part("exercise", "pace"), "exercise_min_per_mile": part("exercise", "mile"),
+             "exercise_note": part("exercise", "text"),
              "oxygen_checked": v("oxygen", "checked"), "oxygen_low": v("oxygen", "low"), "oxygen_high": v("oxygen", "high"),
              "sleep_trouble": v("sleep", "trouble"), "sleep_hours": part("sleep", "hours"), "sleep_note": v("sleep", "text"),
              "other_note": v("other", "text"), "all_words": words or None}
@@ -448,7 +452,7 @@ def build(today=None):
     for c in day_df.columns:
         if c.startswith("mentions_") or c in ("medicines_as_usual", "recorded_late", "exercised", "oxygen_checked", "sleep_trouble"):
             day_df[c] = day_df[c].astype("boolean")
-        elif c.endswith(("_0_10", "_minutes", "_low", "_high", "_hours")):
+        elif c.endswith(("_0_10", "_minutes", "_low", "_high", "_hours", "_per_mile")):
             day_df[c] = day_df[c].astype("float64")
         elif c != "n_checkins":
             day_df[c] = day_df[c].astype("string")
@@ -468,7 +472,7 @@ def show(n=14):
     if not f.exists():
         sys.exit("No table yet. Run: python pc/checkin.py run")
     path = str(f).replace("'", "''")
-    duckdb.sql(f"SELECT day, status, breathing_0_10 AS breathing, fatigue_0_10 AS fatigue, medicines_as_usual AS usual_meds, exercise_minutes AS exercise_min, exercise_pace AS pace, "
+    duckdb.sql(f"SELECT day, status, breathing_0_10 AS breathing, fatigue_0_10 AS fatigue, medicines_as_usual AS usual_meds, exercise_minutes AS exercise_min, coalesce(exercise_min_per_mile::VARCHAR || ' min/mile', exercise_pace) AS pace, "
                f"oxygen_low AS oxygen, sleep_trouble, other_note, needs_check "
                f"FROM '{path}' ORDER BY day DESC LIMIT {int(n)}").show(max_width=200)
 

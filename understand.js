@@ -13,7 +13,7 @@ const KEYS = {
   fatigue: "tired\\w*|fatigue\\w*|exhaust\\w*|worn out|wiped out|sleepy",
   medicines: "(?:(?:same|usual|regular|normal|no|any|new|extra|all|my|the) )*(?:medicines?|medications?|meds)|pills?|tablets?|dose[sd]?|inhalers?|nebuli[sz]er|puffs?|prescri\\w*|taken|skipped my|"
     + "(?:took|take|used)(?!\\s+(?:a |my |the |some |it )?(?:long |short |quick |little |slow |easy |brisk )*(?:walk|nap|shower|bath|break|rest|easy|while|time|off|bike|stairs))",
-  exercise: "exercis\\w*|walk\\w*|ran|run|running|jog\\w*|bike[ds]?|biking|cycl\\w*|treadmill|swim\\w*|swam|gym|work(?:ed)? ?out|yoga|stretch\\w*|weights|stairs|hik(?:e|ed|ing)|steps|physical therapy|garden\\w*|danc\\w*|golf\\w*|pace",
+  exercise: "exercis\\w*|walk\\w*|ran|run|running|jog\\w*|bike[ds]?|biking|cycl\\w*|treadmill|swim\\w*|swam|gym|work(?:ed)? ?out|yoga|stretch\\w*|weights|stairs|hik(?:e|ed|ing)|steps|physical therapy|garden\\w*|danc\\w*|golf\\w*|pace|minute[ -]miles?|miles? (?:an|per|a) hour|mph",
   oxygen: "oxygen|o2|sats?|saturation|pulse ?ox\\w*|oximeter|spo2|(?:[89]\\d|100)(?:\\.\\d)? percent(?! (?:better|sure|worse))",
   sleep: "sle(?:ep|pt)\\w*|insomnia|awake|woke|waking|nap(?:ped)?|tossed",
   other: "heart rate|pulse(?! ?ox)|blood pressure|temperature|weigh\\w*|pain\\w*|headache\\w*|energy|cough\\w*|fever|dizz\\w*|appetite",
@@ -51,7 +51,36 @@ const DONE = /\b(?:that's (?:it|all|about it)|that is (?:it|all)|i'm done|all go
 const FILLER = /^(?:ok|okay|um+|uh+|hmm+|so|well|and|let me see|let's see|let me think|alright|all right|hi|hello|thanks?|thank you|good evening|you|bye|see|like|,|\s)*$/;
 const nice = (t) => { const s = t.trim().replace(/\s+([,.])/g, '$1').replace(/^[,\s]+|[,\s]+$/g, '').replace(/\bi\b/g, 'I'); return s.charAt(0).toUpperCase() + s.slice(1); };
 const LENGTH = /\b(?:for |about )*(?:(?:an?|1) hour and a half|half (?:an?|of an) hour|quarter (?:of an )?hour|(?:\d+(?:\.\d+)?|an?) (?:hours?|hrs?)|\d+[ -]*(?:minutes?|mins?))\b/g;
-function minutes(t) {
+/* Pace said as a number: "a 20-minute pace", "20 minutes a mile", "3 miles an hour". It is taken out first, so that its minutes
+   are not counted as time spent. A distance ("2 miles in 40 minutes") gives a pace too. */
+const N = '(\\d{1,2}:\\d{2}|\\d+(?:\\.\\d+)?)', MIN = '[ -]*(?:minutes?|mins?)', ABOUT = '(?:an? |about |around |like |maybe |roughly |probably )*';
+const RATES = [
+  ['mph', `(?:${N} (?:to|or) )?${N} ?(?:m\\.?p\\.?h\\b|miles? (?:an|per|a|each|every) hour\\b)`],
+  ['mile', `(?:${N} (?:to|or) )?${N}(?:${MIN})? ?(?:an?|per|each|every|\\/) ?mile\\b`],
+  ['mile', `(?:${N} (?:to|or) )?${N}${MIN}[ -]*miles?\\b`],
+  ['mile', `(?:${N} (?:to|or) )?${N}(?:${MIN})?[ -]*pace\\b(?! (?:was|is)\\b)`],
+  ['mile', `\\bpace (?:was |is |of )+${ABOUT}(?:${N} (?:to|or) )?${N}(?:${MIN})?\\b`],
+  ['mile', `\\bat ${ABOUT}(?:${N} (?:to|or) )?${N}${MIN}\\b`],
+].map(([unit, rx]) => [unit, new RegExp(rx, 'g')]);
+const amount = (w) => (w.includes(':') ? +w.split(':')[0] + w.split(':')[1] / 60 : +w), tenth = (x) => Math.round(x * 10) / 10;
+function rate(t) {
+  let mile = null, shown = null, at = -1;
+  const said = [];
+  for (const [unit, rx] of RATES) {
+    t = t.replace(rx, (m, low, high, pos) => {
+      const n = low ? (amount(low) + amount(high)) / 2 : amount(high), each = unit === 'mph' ? 60 / n : n;
+      if (!(each >= 4 && each <= 90)) return m;
+      if (pos > at) { at = pos; mile = tenth(each); shown = unit === 'mph' ? `${tenth(n)} mph` : `${tenth(n)} min/mile`; }       // the last one said counts
+      said.push(m.trim());
+      return ' '.repeat(m.length);
+    });
+  }
+  let miles = null;
+  for (const d of t.matchAll(/\b(?:(half) (?:an?|of an?) mile|(\d+(?:\.\d+)?|an?|one) miles?( and a half)?)\b/g)) miles = (miles || 0) + (d[1] ? 0.5 : (parseFloat(d[2]) || 1) + (d[3] ? 0.5 : 0));
+  return { mile, shown, miles, said, rest: t };
+}
+const minutes = (t) => lengths(rate(t).rest);
+function lengths(t) {
   let m = 0;
   t = t.replace(/\b(?:an?|1) hour and a half\b/g, () => { m += 90; return ' '; }).replace(/\bhalf (?:an?|of an) hour\b/g, () => { m += 30; return ' '; })
     .replace(/\bquarter (?:of an )?hour\b/g, () => { m += 15; return ' '; });
@@ -76,12 +105,15 @@ const READ = {
     return { ok: false, show: 'Any change?' };
   },
   exercise(t) {
-    const pace = (PACE.find((p) => p[1].test(t)) || [null])[0];
-    let min = minutes(t);
-    if (min === null) { const b = /(?:^|[,.] ?)\s*(?:about |maybe |like |for )*(\d+)\s*(?=$|[,.])/.exec(t.trim()); if (b && +b[1] > 0) min = +b[1]; }
-    if (min === null && /\b(?:no|nope|nah|none|didn't|did not|not today|nothing|couldn't|rest day|skipped)\b/.test(t)) return { ok: true, show: 'None', value: false, text: nice(t) };
+    const pace = (PACE.find((p) => p[1].test(t)) || [null])[0], r = rate(t);
+    let min = lengths(r.rest), { mile, shown } = r;
+    if (min === null) { const b = /(?:^|[,.] ?)\s*(?:about |maybe |like |for )*(\d+)\s*(?=$|[,.])/.exec(r.rest.trim()); if (b && +b[1] > 0) min = +b[1]; }
+    if (min === null && mile && r.miles) min = Math.round(mile * r.miles);                       // "2 miles at a 20-minute pace"
+    if (!mile && min && r.miles && min / r.miles >= 4 && min / r.miles <= 90) { mile = tenth(min / r.miles); shown = `${r.miles} mile${r.miles === 1 ? '' : 's'}`; }
+    if (min === null && !mile && /\b(?:no|nope|nah|none|didn't|did not|not today|nothing|couldn't|rest day|skipped)\b/.test(t)) return { ok: true, show: 'None', value: false, text: nice(t) };
     const len = min === null ? '' : min >= 90 && min % 30 === 0 ? `${min / 60} hours` : `${min} min`;
-    return { ok: !!(min && pace), show: min && pace ? `${len}, ${pace}` : min ? `${len}, what pace?` : pace ? `${nice(pace)}, how long?` : 'How long?', value: true, minutes: min, pace, text: nice(t) };
+    const how = shown || pace;
+    return { ok: !!(min && how), show: min && how ? `${len}, ${how}` : min ? `${len}, what pace?` : how ? `${nice(how)}, how long?` : 'How long?', value: true, minutes: min, pace, mile, text: nice(t) };
   },
   oxygen(t) {
     const n = [...t.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)(?![\d.]*\d)(?! ?(?:minutes?|hours?|times?|pounds|degrees|beats))/g)].map((m) => +m[1]).filter((x) => x >= 50 && x <= 100);
@@ -115,6 +147,13 @@ function attempt(t, guess) {
 }
 const short = (t) => t.split(' ').length <= 3 && !scores(t).length && t.search(KEY) < 0 && !NO.test(t) && !YES.test(t) && !DONE.test(t);
 
+/* "What pace?" "Twenty minutes." That is the pace, not more walking. */
+const PLAIN = new RegExp(`^(?:um |uh |at |for )*${ABOUT}(\\d+(?:\\.\\d+)?)(${MIN})?$`);
+function asPace(had, t) {
+  const a = had && read('exercise', had), m = PLAIN.exec(t);
+  return a && !a.ok && a.minutes && m && +m[1] !== a.minutes && +m[1] >= 10 && +m[1] <= 45 ? `${m[1]} minute pace` : t;
+}
+
 /* Could this piece, which names no topic, be an answer to question q? "strong" leaves out a plain yes or no. */
 function fits(q, t, strong) {
   if (SCALE[q]) return scores(t).length > 0;
@@ -137,8 +176,9 @@ function understand(pieces) {
   };
   const put = (q, t, fresh, inSentence) => {
     if (got[q] && !fresh && !inSentence) {
+      if (q === 'exercise') t = asPace(got[q], t);
       // "20 minutes, slow" after "I walked 20 minutes" is the same walk, not another one
-      if (q === 'exercise' && minutes(t) && minutes(t) === minutes(got[q]) && !/\b(?:another|again|more|second|later|then|afternoon|evening|tonight)\b/.test(t)) t = t.replace(LENGTH, ' ').replace(/\s+/g, ' ').trim();
+      if (q === 'exercise' && minutes(t) && minutes(t) === minutes(got[q]) && !/\b(?:another|again|more|second|later|then|afternoon|evening|tonight)\b/.test(t)) t = [rate(t).rest.replace(LENGTH, ' '), ...rate(t).said].join(' ').replace(/\s+/g, ' ').trim();
       else if (q !== 'exercise' && got[q].includes(t)) { last = q; return; }
     }
     got[q] = fresh || !got[q] ? t : `${got[q]}, ${t}`; last = q;
@@ -159,6 +199,12 @@ function understand(pieces) {
       const fix = /^(?:no|nope|wait|actually|sorry|i mean|make that|or|maybe)\b[\s,]+(?:it's |it was |more like |about |like |maybe |actually |make that |a |an )*(\d+(?:\.\d+)?)$/.exec(s);
       if (fix && last && (SCALE[last] || last === 'oxygen') && got[last] && +fix[1] <= (SCALE[last] ? 10 : 100)) {
         put(last, /^(?:or|maybe)\b/.test(s) ? `${got[last]} or ${fix[1]}` : fix[1], true);
+        continue;
+      }
+      const redo = /^(?:no|nope|wait|actually|sorry|i mean|make that)\b[\s,]+(.*)$/.exec(s);         // "No, 40 minutes" changes how long
+      if (redo && last === 'exercise' && got[last] && minutes(got[last]) && minutes(redo[1])) {
+        const r = rate(got[last]);
+        put(last, [r.rest.replace(LENGTH, ' ').replace(/\s+/g, ' ').trim(), ...r.said, redo[1]].join(', '), true);
         continue;
       }
       const open = last && SCALE[last] && got[last] && !answered(last) ? last : next();
@@ -190,8 +236,8 @@ function understand(pieces) {
 /* Does this piece fill the gap in a half-finished answer? */
 function completes(q, had, t) {
   if (SCALE[q]) return scores(t).length === 1;                 // "5 or 6?" is settled by the next number
-  const before = read(q, had), after = read(q, `${had}, ${t}`);
-  return !before.ok && (after.ok || (after.minutes || null) !== (before.minutes || null) || (after.pace || null) !== (before.pace || null));
+  const before = read(q, had), after = read(q, `${had}, ${q === 'exercise' ? asPace(had, t) : t}`);
+  return !before.ok && (after.ok || (after.minutes || null) !== (before.minutes || null) || (after.pace || null) !== (before.pace || null) || (after.mile || null) !== (before.mile || null));
 }
 /* Cuts a sentence into pieces, each about one question at most. */
 function cut(s) {
@@ -205,7 +251,7 @@ function cut(s) {
       if (!marks.length || marks[marks.length - 1].q !== q) marks.push({ q, at: lead ? lead.index : m.index });
     }
     if (!marks.length) { out.push({ q: null, t: atom.trim() }); continue; }
-    if (!SCALE[marks[0].q] && /\ban? \d+(?:\.\d+)? $/.test(atom.slice(0, marks[0].at))) out.push({ q: null, t: atom.slice(0, marks[0].at).trim() });     // "so an 8 medicines the same"
+    if (!SCALE[marks[0].q] && /\ban? (?:10|\d)(?:\.\d+)? $/.test(atom.slice(0, marks[0].at))) out.push({ q: null, t: atom.slice(0, marks[0].at).trim() });     // "so an 8 medicines the same"
     else marks[0].at = 0;
     marks.forEach((k, i) => out.push({ q: k.q, t: atom.slice(k.at, i + 1 < marks.length ? marks[i + 1].at : undefined).trim() }));
   }

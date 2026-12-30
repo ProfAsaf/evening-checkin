@@ -3,7 +3,7 @@
    Only the private key (on the receiver's PC) can open it. */
 'use strict';
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 3;
+const APP_VERSION = 4;
 
 const QUESTIONS = [                        // in the order understand.js expects bare answers; hint = what to say, cue = when voice/questions.mp3 asks it
   { q: 'breathing', name: 'Breathing', hint: '0 to 10', cue: 0 },

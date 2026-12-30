@@ -1,6 +1,6 @@
 /* Offline copy of the page. Newest version when online, cached copy otherwise.
    It only ever stores the page's own files, never recordings. */
-const CACHE = 'checkin-v3', STORE = 'checkin-ears-1';       // STORE holds the speech model; ears.js fills it
+const CACHE = 'checkin-v4', STORE = 'checkin-ears-1';       // STORE holds the speech model; ears.js fills it
 const CORE = ['./', './index.html', './style.css', './app.js', './understand.js', './ears.js', './mic.js', './ears/run.js', './voice/questions.mp3', './config.js', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png'];
 self.addEventListener('install', (e) => e.waitUntil((async () => {
   const cache = await caches.open(CACHE);

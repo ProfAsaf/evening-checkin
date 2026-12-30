@@ -63,7 +63,7 @@ def test_days_table(tmp_path, monkeypatch):
     assert a.mentions_air_weather and not a.mentions_stress and "smoky" in a.other_note
     b = t.loc["2026-01-05"]
     assert (b.breathing_0_10, b.fatigue_0_10, b.medicines_as_usual, b.exercised, b.oxygen_checked, b.sleep_trouble) == (2, 3, True, False, False, False)
-    assert blank.loc["2026-01-05", ["exercise_minutes", "oxygen_low", "other_note", "needs_check", "not_answered"]].all()
+    assert blank.loc["2026-01-05", ["exercise_minutes", "exercise_min_per_mile", "oxygen_low", "other_note", "needs_check", "not_answered"]].all()
     assert blank.loc["2026-01-02", "mentions_stress"]                        # no words is blank, not "no"
     assert "not transcribed yet" in t.loc["2026-01-04"].needs_check and t.loc["2026-01-04"].recorded_late
     import duckdb
@@ -116,6 +116,16 @@ def test_adding_more_later_the_same_day(tmp_path, monkeypatch):
     assert (d.breathing_0_10, d.fatigue_0_10, d.exercise_minutes, d.exercise_pace) == (7, 6, 30, "easy")
     assert not d.medicines_as_usual and "extra pill" in d.medicine_note            # a later "no changes" does not cancel it
     assert d.isna().needs_check
+
+
+def test_pace_is_minutes_per_mile_however_it_was_said(tmp_path, monkeypatch):
+    home(tmp_path, monkeypatch, [{**entry(n, f"2026-01-0{d}"), **talk(str(n))} for n, d in ((0, 1), (1, 2), (2, 3), (3, 4), (5, 4))], {
+        "0": ["I walked for 30 minutes at 20 minute pace."], "1": ["Half an hour on the treadmill at 3 miles an hour."], "2": ["Two miles in 40 minutes, pretty slow."],
+        "3": ["Walked 20 minutes at a 20 minute pace."], "5": ["Then I walked 30 minutes at a 15 minute pace."]})
+    t = c.build(date(2026, 1, 4))
+    assert list(t.exercise_minutes) == [30, 30, 40, 50] and list(t.exercise_min_per_mile) == [20, 20, 20, 16.7]
+    assert t.exercise_pace[2] == "easy" and t.isna().exercise_pace[0] and t.isna().needs_check.all()
+    c.show()
 
 
 def test_tapped_parts_are_transcribed_separately(tmp_path, monkeypatch):

@@ -54,7 +54,7 @@ python pc/checkin.py show
 |---|---|
 | Breathing, tiredness | `breathing_0_10`, `fatigue_0_10` |
 | Medicines | `medicines_as_usual`, `medicine_note`, `medicines_mentioned`, `medicines_maybe` |
-| Exercise | `exercised`, `exercise_minutes`, `exercise_pace` (easy, moderate, hard or mixed), `exercise_note` |
+| Exercise | `exercised`, `exercise_minutes`, `exercise_min_per_mile` (from "a 20-minute pace", "3 miles an hour" or "2 miles in 40 minutes"), `exercise_pace` (easy, moderate, hard or mixed, if described in words), `exercise_note` |
 | Oxygen | `oxygen_checked`, `oxygen_low`, `oxygen_high` |
 | Sleep | `sleep_trouble`, `sleep_hours`, `sleep_note` |
 | Anything else | `other_note`, `all_words`, and simple word matches such as `mentions_stress` |
