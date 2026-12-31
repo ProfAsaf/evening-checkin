@@ -6,8 +6,8 @@
 function number(x, unit, have) {
   const whole = unit ? `${x} ${unit}` : String(x);
   if (have[whole]) return [whole];
-  const n = Math.floor(x), d = Math.round((x - n) * 10);
-  return [String(Math.min(n, 100)), ...(d ? ['point', String(d)] : []), ...(unit ? [unit] : [])];
+  const n = Math.floor(x), d = String(Math.round((x - n) * 100) / 100).slice(2);        // 0.25 -> "2", "5"
+  return [String(Math.min(n, 100)), ...(d ? ['point', ...d] : []), ...(unit ? [unit] : [])];
 }
 function time(min, have) {
   if (min <= 90) return number(min, 'minutes', have);

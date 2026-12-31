@@ -66,9 +66,9 @@ python pc/checkin.py show
 | Question | Columns |
 |---|---|
 | Breathing, sleep, overall | `breathing_1_10`, `sleep_1_10`, `overall_1_10`: 10 is always the best. `sleep_hours`, if mentioned |
-| Exercise | `exercised`, `exercise` (all of it in words), and for each kind `walk_times`, `walk_minutes`, `walk_min_per_mile`, `run_...`, `yoga_...`. Length and pace are kept if mentioned (`exercise_minutes`, `exercise_pace`), but not asked for. 0 times means exercise was answered without it |
+| Exercise | `exercised`, `exercise` (all of it in words), and for each kind `walk_times`, `walk_minutes`, `walk_miles`, `walk_min_per_mile`, `run_...`, `yoga_...`. Length, distance and pace are kept if mentioned (`exercise_minutes`, `exercise_pace`), but not asked for. 0 times means exercise was answered without it. Only what he did today counts: a skipped or planned walk, yesterday's walk, someone else's run, and errands do not |
 | Medicine | `medicine_note` (the words as said), `medicines_mentioned`, `medicines_maybe` |
-| Other | `other_note`, `all_words`, `oxygen_low` and `oxygen_high` if an oxygen number was mentioned, and simple word matches such as `mentions_tired` |
+| Other | `other_note`, `all_words`, `oxygen_low` and `oxygen_high` if an oxygen number was mentioned, and simple word matches such as `mentions_tired` ("I wasn't tired" does not count) |
 
 - To listen to an answer, such as a medicine note, `answers.parquet` gives the recording (`files`, in the `audio` folder) and the second where it starts (`starts_at`).
 - Check-ins from before version 8 had other questions, and 10 was the *worst*. Their scores are kept apart, in `old_breathing_0_10`, `old_fatigue_0_10` and `old_sleep_trouble`, and are read with the rules of that time (`pc/rules_before_v8.js`).

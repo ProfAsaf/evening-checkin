@@ -321,7 +321,8 @@ def same(a, b):
     """Do two readings of an answer agree on the part that gets analyzed?"""
     keys = ("value", "minutes", "pace", "mile", "checked", "low", "high", "trouble", "hours")
     did = lambda x: [[y.get(k) for k in ("kind", "times", "minutes", "pace", "mile")] for y in x.get("list") or []]
-    return all(a.get(k) == b.get(k) for k in keys) and did(a) == did(b)
+    far = all(x["miles"] == y["miles"] for x, y in zip(a.get("list") or [], b.get("list") or []) if "miles" in x and "miles" in y)       # not kept before version 9
+    return all(a.get(k) == b.get(k) for k in keys) and did(a) == did(b) and far
 
 
 def from_before(q, a):
@@ -358,6 +359,19 @@ TOPICS = {
     "food_drink": r"ate|eat\w*|meal|dinner|lunch|breakfast|alcohol|wine|beer|drinks?|drank|coffee|caffeine",
     "air_weather": r"smok[ey]\w*|pollen|dust\w*|humid\w*|hot|heat|weather|air quality|allerg\w*|mold|perfume",
 }
+# "I wasn't tired", "no cough or fever". Food is left out: "I didn't eat much" is worth knowing.
+NOT_SO = re.compile(r"\b(?:no|not|nor|without|neither|\w+n't|never (?:got|felt|feel|was))(?: (?:at all|really|very|too|so|that|all that|particularly|especially|even|feel|feeling|felt|been|be|being|get|getting|got|have|having|had|any|an?|much|many|longer|or|nor|sort of|kind of|signs? of|bit|the least|my|of|cough\w*|fever|cold|sick|ill|flu|tired|weak|sleepy|stressed|worried|anxious|upset|headache|congest\w*|nause\w*|pollen|smoke|dust|hot|humid))* $")
+
+
+def mentions(topic, words):
+    """Whether he spoke of it as something he had."""
+    words = re.sub(r"\s+", " ", words.lower().replace("\u2019", "'"))
+    for part in re.split(r"[.!?;/]|\b(?:but|because|although|though|except|just)\b", words):
+        part = re.sub(r", (\w+)(?=(?:, \w+)*,? (?:or|nor)\b)", r" or \1", part).replace(", or ", " or ").replace(", nor ", " nor ")          # "no cough, fever, or chills"
+        for m in re.finditer(rf"\b(?:{TOPICS[topic]})\b", part):
+            if topic == "food_drink" or not NOT_SO.search(part[:m.start()]):
+                return True
+    return False
 
 
 # ---------- tables ----------
@@ -458,14 +472,14 @@ def build(today=None):
         sure, guess = find_medicines(words, meds)
         r = {"day": k, "status": d["status"], "breathing_1_10": v("breathing"), "sleep_1_10": v("sleep"), "overall_1_10": v("overall"), "sleep_hours": d["got"].get("sleep", {}).get("hours"),
              "exercised": v("exercise"), "exercise": g["exercise"]["show"] if did else None,
-             **{f"{kind}_{name}": of(kind, key) for kind in ("walk", "run", "yoga") for name, key in (("times", "times"), ("minutes", "minutes"), ("min_per_mile", "mile")) if (kind, key) != ("yoga", "mile")},
+             **{f"{kind}_{name}": of(kind, key) for kind in ("walk", "run", "yoga") for name, key in (("times", "times"), ("minutes", "minutes"), ("miles", "miles"), ("min_per_mile", "mile")) if kind != "yoga" or "mile" not in key},
              "exercise_minutes": sum(a["minutes"] or 0 for a in did) or None if did else None, "exercise_pace": "mixed" if len(paces) > 1 else next(iter(paces), None),
              "medicine_note": v("medicines", "text"), "medicines_mentioned": "; ".join(sure) or None, "medicines_maybe": "; ".join(guess) or None,
              "other_note": v("other", "text"), "oxygen_low": o2[0], "oxygen_high": o2[1], "all_words": words or None}
         if any(before):                                     # from before version 8: 10 was the worst
             r |= {"old_breathing_0_10": v("old_breathing"), "old_fatigue_0_10": v("old_fatigue"), "old_sleep_trouble": v("old_sleep", "trouble")}
-        for t, rx in TOPICS.items():                        # blank = no words to search, which is not the same as "no"
-            r[f"mentions_{t}"] = bool(re.search(rf"\b(?:{rx})\b", words, re.I)) if words else None
+        for t in TOPICS:                                    # blank = no words to search, which is not the same as "no"
+            r[f"mentions_{t}"] = mentions(t, words) if words else None
         if d["n_checkins"]:
             d["check"] += [f"{q}: {a['show']}" for q, a in d["got"].items() if not a["ok"]]
         r |= {"not_answered": "; ".join(q for q in QUESTIONS if q not in d["got"] and not (d["old"] and (q == "overall" or f"old_{q}" in d["got"]))) if d["n_checkins"] else None,
@@ -478,7 +492,7 @@ def build(today=None):
     for c in day_df.columns:
         if c.startswith("mentions_") or c in ("recorded_late", "exercised", "old_sleep_trouble"):
             day_df[c] = day_df[c].astype("boolean")
-        elif c.endswith(("_1_10", "_0_10", "_times", "_minutes", "_low", "_high", "_hours", "_per_mile")):
+        elif c.endswith(("_1_10", "_0_10", "_times", "_minutes", "_miles", "_low", "_high", "_hours", "_per_mile")):
             day_df[c] = day_df[c].astype("float64")
         elif c != "n_checkins":
             day_df[c] = day_df[c].astype("string")

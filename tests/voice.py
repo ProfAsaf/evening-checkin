@@ -18,6 +18,7 @@ with sync_playwright() as p:
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.add_init_script("Date.prototype.getHours = () => 21")          # evening, whatever the time is: in the morning a check-in counts for yesterday
     page.add_init_script("""if (!localStorage.getItem('checkin-heard')) localStorage.setItem('checkin-voice', 'off');      // the first visit only fetches the speech model
         localStorage.setItem('checkin-heard', '6'); window.said = [];
         addEventListener('DOMContentLoaded', () => { const real = talk; talk = async (list) => { const s = { list, from: performance.now() }; said.push(s); await real(list); s.to = performance.now(); }; });""")

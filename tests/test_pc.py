@@ -17,6 +17,17 @@ def test_medicines():
     assert c.find_medicines("nothing really, slept fine", meds) == ([], [])
 
 
+@pytest.mark.parametrize("topic,yes,no", [
+    ("tired", ["I was tired.", "Not great, tired all day.", "I've never been so tired.", "I didn't walk because I was tired.", "I wasn't tired this morning but I was exhausted tonight.", "I had no energy."],
+     ["I wasn't tired at all.", "I wasn\u2019t really tired today.", "I don't feel weak or tired.", "I never got tired.", "I slept."]),
+    ("illness", ["No fever but I had a cough.", "I couldn't stop coughing.", "I can't shake this cold.", "No exercise, I was sick."], ["No cough today.", "No cough, fever, or chills.", "I haven't been sick."]),
+    ("stress", ["I'm worried about my breathing."], ["I was not stressed."]),
+    ("food_drink", ["I didn't eat much."], ["I walked."]),
+])
+def test_word_matches(topic, yes, no):
+    assert [t for t in yes if not c.mentions(topic, t)] == [] and [t for t in no if c.mentions(topic, t)] == []
+
+
 @pytest.mark.parametrize("bad", [r"C:\Users\x\My Dropbox\h", r"C:\Users\x\OneDrive\h"])
 def test_synced_folders_are_refused(bad):
     with pytest.raises(SystemExit):
@@ -131,6 +142,16 @@ def test_audio_is_read_at_16k_mono(tmp_path):
         w.writeframes(np.repeat(tone, 2).tobytes())
     x = c.read_audio(f)
     assert abs(len(x) - 32000) < 50 and x.dtype == np.float32 and 0.4 < abs(x).max() < 0.75
+
+
+def test_only_what_he_did_counts_as_exercise(tmp_path, monkeypatch):
+    saw = {"exercise": {"ok": True, "show": "Walk 40 min, 2 miles", "value": True, "list": [{"kind": "walk", "times": 1, "minutes": 40, "pace": None, "mile": 20}]}}        # from a phone that is still on version 8
+    home(tmp_path, monkeypatch, [{**entry(n, f"2026-01-0{n + 1}"), **talk(str(n), **({"screen": saw} if n == 2 else {}))} for n in range(3)], {
+        "0": ["I ran five miles, and my wife walked for an hour.", "I wasn't tired."], "1": ["I skipped my walk.", "I ran some errands."], "2": ["I walked two miles in forty minutes."]})
+    a, b, d = (r for _, r in c.build(date(2026, 1, 3)).iterrows())
+    assert (a.exercise, a.run_miles, a.run_times, a.walk_times, a.other_note, a.mentions_tired) == ("Run, 5 miles", 5, 1, 0, "My wife walked for an hour", False)
+    assert (b.exercised, b.run_times, b.other_note) == (False, 0, "I ran some errands") and c.build(date(2026, 1, 3)).isna().iloc[1][["exercise", "medicine_note"]].all()
+    assert (d.walk_miles, d.walk_minutes, d.walk_min_per_mile) == (2, 40, 20) and "exercise" not in str(d.needs_check)
 
 
 def test_adding_more_later_the_same_day(tmp_path, monkeypatch):
