@@ -7,8 +7,8 @@ import time
 from _site import SHOTS, chrome, done, ok, serve, speak
 from playwright.sync_api import sync_playwright
 
-wav, at = speak([0.8, "Breathing was about a six.", 1.2, "Tiredness, maybe a seven.", 1.2, "I took an extra albuterol around three.", 1.2,
-                 "I walked for thirty minutes at twenty minute pace.", 1.2, "My oxygen was ninety four.", 1.2, "I slept badly.", 5.0,
+wav, at = speak([0.8, "Breathing was about a six.", 1.2, "Sleep, maybe a seven.", 1.2, "Overall a five.", 1.2,
+                 "I walked for thirty minutes at a twenty minute pace, and did yoga.", 1.2, "I took an extra albuterol around three.", 5.0,
                  "Four.", 4.0, "Nothing else.", 3.0])
 srv, URL = serve()
 with sync_playwright() as p:
@@ -31,7 +31,7 @@ with sync_playwright() as p:
     def table():
         return page.evaluate("Object.fromEntries(QUESTIONS.map(({q}) => [q, rows[q].lastChild.textContent]))")
 
-    # every change of the words under the list and of the "Unusual" row, with the time
+    # every change of the words under the list and of the "Other" row, with the time
     page.add_init_script("""window.said = []; window.unusual = new Set(); addEventListener('DOMContentLoaded', () => setInterval(() => {
         const t = document.getElementById('words').textContent; if (t && (!said.length || said[said.length - 1] !== t)) said.push(t);
         if (phase === 'listening' && rows.other) unusual.add(rows.other.lastChild.textContent); }, 20))""")
@@ -44,8 +44,8 @@ with sync_playwright() as p:
     t0 = time.time()
     page.screenshot(path=SHOTS / "live0.png")
     shown = {}
-    want = {"breathing": "6", "fatigue": "7", "medicines": "I took an extra albuterol around 3", "exercise": "30 min, 20 min/mile", "oxygen": "94%", "sleep": "Trouble"}
-    while time.time() - t0 < at[6] - 2.2:
+    want = {"breathing": "6", "sleep": "7", "overall": "5", "exercise": "Walk 30 min, 20 min/mile + Yoga", "medicines": "I took an extra albuterol around 3"}
+    while time.time() - t0 < at[5] - 2.2:
         for q, a in table().items():
             if a == want.get(q) and q not in shown:
                 shown[q] = time.time() - t0
@@ -54,10 +54,10 @@ with sync_playwright() as p:
     ok("answers fill in while he talks", set(shown) == set(want), table())
     said = page.evaluate("said")
     ok("the words show while he is still talking", any(t.startswith("I walked") and t.endswith("…") for t in said), said)
-    ok("and in full when he stops", any(t.endswith("minute pace.") for t in said), said)
-    ok("half a sentence is never taken for something unusual", page.evaluate("[...unusual]") == ["anything?"], page.evaluate("[...unusual]"))
+    ok("and in full when he stops", any("did yoga" in t and not t.endswith("…") for t in said), said)
+    ok("half a sentence is never taken for a note", page.evaluate("[...unusual]") == ["anything?"], page.evaluate("[...unusual]"))
     page.screenshot(path=SHOTS / "live1.png")
-    while time.time() - t0 < at[6] - 1.0:
+    while time.time() - t0 < at[5] - 1.0:
         page.wait_for_timeout(30)
     page.click("#questions li:nth-child(1) button")
     ok("a tapped answer asks again", table()["breathing"] == "Say it now")
@@ -68,7 +68,7 @@ with sync_playwright() as p:
     ok("when all is answered it says so", page.inner_text("#micText") == "All answered" and table()["other"] == "Nothing", table())
     page.screenshot(path=SHOTS / "live3.png")
     h = page.evaluate("[document.documentElement.scrollHeight, innerHeight, document.documentElement.scrollWidth, innerWidth]")
-    ok("all seven fit a small iPhone", h[0] <= h[1] and h[2] <= h[3], h)
+    ok("all six fit a small iPhone", h[0] <= h[1] and h[2] <= h[3], h)
     saved = page.evaluate("JSON.stringify({ marks: clip.marks, heard: pieces(), took: [...heard.values()].map(m => m.cost).pop() })")
     print("kept with the recording:", saved)
     page.click("#finish")

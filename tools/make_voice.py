@@ -17,13 +17,12 @@ VOICE = "af_heart"
 OUT = Path(__file__).resolve().parent.parent / "voice"
 
 QUESTIONS = [
-    "How was your breathing? Zero to ten. Ten is the worst.",
-    "How tired are you? Zero to ten.",
-    "Any changes to your medicines?",
-    "Did you exercise? How long, and at what pace?",
-    "Did you check your oxygen?",
-    "Any trouble sleeping?",
-    "And anything else unusual?",
+    "How was your breathing, from one to ten? Ten is the best.",
+    "How did you sleep? One to ten.",
+    "How did you feel overall? One to ten.",
+    "Did you walk, run, or do yoga?",
+    "Anything about your medicine? Just say it.",
+    "Any other notes?",
     "If you lose track, say: what's left?",                  # from here on: tips, only the first time
     "To hear your answers, say: read it back.",
     "When you finish, say: done.",
@@ -32,6 +31,11 @@ QUESTIONS = [
 
 ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
 TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+# the names in KINDS in understand.js
+KINDS = {"walk": "Walking", "run": "Running", "yoga": "Yoga", "bike": "Biking", "swim": "Swimming", "stretching": "Stretching", "weights": "Weights", "gym": "The gym", "rehab": "Rehab", "dancing": "Dancing",
+         "golf": "Golf", "tennis": "Tennis", "pilates": "Pilates", "tai chi": "Tai chi", "elliptical": "The elliptical", "rowing": "Rowing", "stairs": "Stairs", "gardening": "Gardening", "housework": "Housework"}
 
 
 def spell(x):
@@ -48,21 +52,19 @@ def replies():
     half = lambda a, b: [x / 2 for x in range(int(a * 2), int(b * 2) + 1)]
     r = {key(x): f"{spell(x)}." for x in [*range(101), *(n + 0.5 for n in range(10))]}
     r |= {f"{n} minutes": f"{spell(n)} minute{'s' * (n != 1)}." for n in range(1, 91)}
-    r |= {f"{n} percent": f"{spell(n)} percent." for n in range(70, 101)}
     r |= {f"{n} per mile": f"{spell(n)} minutes a mile." for n in range(8, 46)}
     r |= {f"{key(x)} mph": f"{spell(x)} mile{'s' * (x != 1)} an hour." for x in half(1, 8)}
     r |= {f"{key(x)} hours": f"{spell(x)} hour{'s' * (x != 1)}." for x in half(1, 12)}
     r |= {f"{key(x)} miles": f"{'half a mile' if x == 0.5 else 'one mile' if x == 1 else spell(x) + ' miles'}." for x in half(0.5, 6)}
-    r |= {u: f"{u}." for u in ("minutes", "percent", "hours", "miles", "point")}
+    r |= {u: f"{u}." for u in ("minutes", "hours", "miles", "point")}
+    r |= {f"{n} times": f"{'twice' if n == 2 else spell(n) + ' times'}." for n in range(2, 10)}
+    r |= {name: f"{text}," for name, text in KINDS.items()}
     return r | {
         "per mile": "minutes a mile.", "mph": "miles an hour.", "to": "to,", "or": "or,", "and": "and,",
-        "breathing": "Breathing,", "fatigue": "Tiredness,", "medicines": "Medicines,", "exercise": "Exercise,", "oxygen": "Oxygen,", "sleep": "Sleep,", "other": "Anything unusual,",
+        "breathing": "Breathing,", "sleep": "Sleep,", "overall": "Overall...", "exercise": "Exercise,", "medicines": "Medicine,", "other": "Other,",
         "easy": "at an easy pace.", "moderate": "at a moderate pace.", "hard": "at a hard pace.",
-        "no change": "No change.", "none": "None.", "not checked": "Not checked.", "no trouble": "No trouble.", "trouble": "You had trouble.", "nothing": "Nothing.",
-        "energy": "Energy,", "worst": "Ten is the worst. What number?",
-        "you said": "You said:", "noted": "I have a note.",
-        "what number": "What number?", "how long": "How long?", "what pace": "What pace?", "any change": "Any change?", "what changed": "What changed?",
-        "any trouble": "Any trouble?", "what was it": "What was it?",
+        "none": "None.", "nothing": "Nothing.", "best": "Ten is the best. What number?", "you said": "You said:", "noted": "I have a note.",
+        "what number": "What number?", "what kind": "Walk, run, or yoga?", "what was it": "What was it?",
         "ready": "Say record, when you're ready.", "keep going": "It paused. Say record, to keep going.",
         "left": "Still to answer:", "all": "That's everything. When you finish, say done.", "have": "Here's what I have.", "nothing yet": "No answers yet.", "right": "If that's right, say done.",
         "go ahead": "Go ahead.", "saved": "Saved.", "not heard": "I didn't hear anything.", "not saved": "It wasn't saved. Please ask someone to look at the screen.",

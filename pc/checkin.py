@@ -10,7 +10,8 @@ Everything personal lives in one folder outside Dropbox (default: <your user fol
     private_key.pem   opens the recordings. Lose it and unopened recordings are gone. Keep a backup.
     inbox/            files sent by hand go here (automatic ones are read from the Dropbox folder)
     entries/ audio/ transcripts/
-    days.parquet      one row per day      answers.parquet   one row per answer: the words, and what the phone showed
+    days.parquet      one row per day      answers.parquet   one row per answer: the words, what the phone showed,
+                                                          and the recording and second where it was said
     medicines.txt     one medicine per line: name = other name, brand name
 """
 import argparse
@@ -256,17 +257,17 @@ def whisper():
     prompt = f"A spoken health diary. Medicines: {', '.join(meds)}." if meds else None
 
     def hear(audio):
-        """[phrases], unsure. A pause ends a phrase, as it does on the phone."""
+        """[[phrase, second it starts]], unsure. A pause ends a phrase, as it does on the phone."""
         if len(audio) < 1600:                               # under a tenth of a second
             return [], False
         segs, _ = model.transcribe(audio, language="en", initial_prompt=prompt, vad_filter=True, condition_on_previous_text=False, word_timestamps=True)
         segs, out, end = list(segs), [], None
         for w in (w for s in segs for w in s.words):
             if end is None or w.start - end > 0.6:
-                out.append("")
-            out[-1] += w.word
+                out.append(["", w.start])
+            out[-1][0] += w.word
             end = w.end
-        return [x.strip() for x in out if x.strip()], any(s.avg_logprob < -0.9 or s.no_speech_prob > 0.6 for s in segs)
+        return [(x.strip(), at) for x, at in out if x.strip()], any(s.avg_logprob < -0.9 or s.no_speech_prob > 0.6 for s in segs)
 
     def go(path, marks=()):
         audio, pieces, unsure = read_audio(path), [], False
@@ -274,7 +275,7 @@ def whisper():
             if here["q"] == "phone":                        # the page was talking, not the person
                 continue
             phrases, bad = hear(audio[int(here["at"] * 16000):int(after["at"] * 16000) if after else None])
-            pieces += [{"text": x, "q": here["q"], "tap": here["tap"]} for x in phrases]
+            pieces += [{"text": x, "q": here["q"], "tap": here["tap"], "at": round(here["at"] + at, 1)} for x, at in phrases]
             unsure |= bad
         return {"pieces": pieces, "unsure": unsure}
     return go
@@ -297,24 +298,39 @@ def transcribe(go):
 
 
 # ---------- words to columns: plain rules, no AI, nothing guessed ----------
-QUESTIONS = ("breathing", "fatigue", "medicines", "exercise", "oxygen", "sleep", "other")
+QUESTIONS = ("breathing", "sleep", "overall", "exercise", "medicines", "other")
+# Before version 8 of the page, 10 was the worst, and tiredness and oxygen had their own questions. Those check-ins keep their old
+# rules, and their scores go to columns of their own (old_...), so that the two scales never mix.
+CHANGED, OLD_QUESTIONS = 8, ("breathing", "fatigue", "medicines", "exercise", "oxygen", "sleep", "other")
 
 
-def understand(checkins):
+def understand(checkins, rules="understand.js"):
     """What the phone's own rules (understand.js) make of each list of phrases. One set of rules, so phone and PC cannot drift apart."""
+    if not checkins:
+        return []
     node = shutil.which("node")
     if not node:
         sys.exit("Node.js is needed to read the answers. Install it from nodejs.org, then run this again. Nothing was lost.")
-    got = subprocess.run([node, str(REPO / "understand.js")], input=json.dumps(checkins), capture_output=True, text=True, encoding="utf-8")
+    got = subprocess.run([node, str(REPO / rules)], input=json.dumps(checkins), capture_output=True, text=True, encoding="utf-8")
     if got.returncode:
-        sys.exit(f"understand.js failed: {got.stderr[-500:]}")
+        sys.exit(f"{rules} failed: {got.stderr[-500:]}")
     return json.loads(got.stdout)
 
 
 def same(a, b):
     """Do two readings of an answer agree on the part that gets analyzed?"""
     keys = ("value", "minutes", "pace", "mile", "checked", "low", "high", "trouble", "hours")
-    return all(a.get(k) == b.get(k) for k in keys)
+    did = lambda x: [[y.get(k) for k in ("kind", "times", "minutes", "pace", "mile")] for y in x.get("list") or []]
+    return all(a.get(k) == b.get(k) for k in keys) and did(a) == did(b)
+
+
+def from_before(q, a):
+    """An answer to an old question, and the place it has now."""
+    if q in ("breathing", "fatigue", "sleep"):
+        return f"old_{q}", a
+    if q == "oxygen":
+        return "other", {"ok": a["ok"], "show": a["show"], "value": True, "text": f"Oxygen: {a['show']}", **({"oxygen": [a["low"], a["high"]]} if a.get("low") else {})}
+    return q, {**a, "value": True} if q == "medicines" else a
 
 
 def find_medicines(text, meds):
@@ -336,6 +352,7 @@ def find_medicines(text, meds):
 
 
 TOPICS = {
+    "tired": r"tired\w*|fatigue\w*|exhaust\w*|worn out|wiped|drained|sleepy|weak|sluggish|(?:low|no|little) energy",
     "illness": r"sick|ill|cold|flu|fever|cough\w*|infection|covid|sore throat|congest\w*|headache|nause\w*",
     "stress": r"stress\w*|anxi\w*|worr\w*|upset|panic\w*|argu\w*|overwhelm\w*",
     "food_drink": r"ate|eat\w*|meal|dinner|lunch|breakfast|alcohol|wine|beer|drinks?|drank|coffee|caffeine",
@@ -344,23 +361,12 @@ TOPICS = {
 
 
 # ---------- tables ----------
-def joined(q, old, new):
-    """Two check-ins on one day: notes add up, and "no" does not cancel an earlier "yes"."""
-    flag = {"medicines": "changed", "sleep": True}.get(q, True)
-    key = "trouble" if q == "sleep" else "value"
-    if new.get(key) != flag:
-        return old if old.get(key) == flag else new
-    if old.get(key) != flag:
-        return new
-    out = {**old, **{k: v for k, v in new.items() if v is not None}, "text": " / ".join(dict.fromkeys(x for x in (old.get("text"), new.get("text")) if x))}
-    if q == "exercise":
-        again = old.get("minutes") == new.get("minutes") and not re.search(r"\b(?:another|again|more|second|later|then|afternoon|evening|tonight)\b", new.get("text", ""), re.I)
-        out["minutes"] = old.get("minutes") if again else (old.get("minutes") or 0) + (new.get("minutes") or 0) or None        # the same length twice is most likely the same walk
-        a, b = old.get("pace"), new.get("pace")
-        out["pace"] = "mixed" if a and b and a != b else a or b
-        if old.get("mile") and new.get("mile") and old.get("minutes") and new.get("minutes"):      # total time over total distance
-            out["mile"] = round((old["minutes"] + new["minutes"]) / (old["minutes"] / old["mile"] + new["minutes"] / new["mile"]), 1)
-    return out
+def joined(old, new):
+    """Two check-ins on one day: notes add up, and "nothing" does not cancel an earlier note."""
+    if not (new.get("value") and old.get("value")):
+        return new if new.get("value") else old
+    o2 = [*(old.get("oxygen") or []), *(new.get("oxygen") or [])]
+    return {**old, **new, "text": " / ".join(dict.fromkeys(x for x in (old.get("text"), new.get("text")) if x)), **({"oxygen": [min(o2), max(o2)]} if o2 else {})}
 
 
 def build(today=None):
@@ -386,12 +392,16 @@ def build(today=None):
                 t = json.loads(t.read_text(encoding="utf-8"))
                 bad |= t["unsure"]
                 for x in t.get("pieces") or [{"text": t.get("text", ""), "q": None, "tap": 0}]:
-                    pieces.append(x if q == "all" else {"text": x["text"], "q": q, "tap": len(pieces) + 1})
+                    pieces.append({**(x if q == "all" else {"text": x["text"], "q": q, "tap": len(pieces) + 1}), "file": c["file"], "at": x.get("at")})
         said.append([x for x in pieces if x["text"]])
         waiting.append(wait)
         unsure.append(bad)
-    for e, pieces, wait, bad, got in zip(entries, said, waiting, unsure, understand(said)):
-        d = days.setdefault(e["day"], {"status": "too_tired", "n_checkins": 0, "check": [], "got": {}, "words": []})
+    before = [e.get("app", 0) < CHANGED for e in entries]
+    read = {is_old: iter(understand([p for p, old in zip(said, before) if old == is_old], rules)) for is_old, rules in ((True, "pc/rules_before_v8.js"), (False, "understand.js"))}
+    for e, pieces, wait, bad, is_old in zip(entries, said, waiting, unsure, before):
+        got = next(read[is_old])
+        d = days.setdefault(e["day"], {"status": "too_tired", "n_checkins": 0, "check": [], "got": {}, "words": [], "exercise": []})
+        d["old"] = d.get("old", False) or is_old
         d["n_checkins"] += 1
         d["recorded_late"] = d.get("recorded_late", False) or e["late"]
         d["recorded_at"] = e["started_at"]
@@ -406,7 +416,7 @@ def build(today=None):
         if bad:
             d["check"].append("parts were hard to hear")
         screen = e.get("screen") or {}
-        for q in QUESTIONS:
+        for q in OLD_QUESTIONS if is_old else QUESTIONS:
             mine, his = got.get(q), screen.get(q)           # from the better transcript, and what he saw on the phone
             if his and his["ok"] and not (mine and mine["ok"]):
                 mine = his
@@ -415,51 +425,65 @@ def build(today=None):
             elif his and his["ok"] and not same(mine, his):
                 d["check"].append(f"{q}: the phone showed {his['show']}, the recording says {mine['show']}")
             if mine:
-                answers.append({"day": e["day"], "entry_id": e["id"], "question": q, "answer": mine["show"] if mine["ok"] else None, "words": mine.get("said"),
-                                "on_phone": his["show"] if his and his["ok"] else None, "recorded_at": e["started_at"], "files": "; ".join(c["file"] for c in clips)})
+                where = [pieces[i] for i in mine.get("from", []) if mine is not his and i < len(pieces)]
+                answers.append({"day": e["day"], "entry_id": e["id"], "question": q + (" (old)" if is_old else ""), "answer": mine["show"] if mine["ok"] else None, "words": mine.get("said"),
+                                "on_phone": his["show"] if his and his["ok"] else None, "recorded_at": e["started_at"], "files": "; ".join(c["file"] for c in clips),
+                                "starts_at": next((x["at"] for x in where if x.get("at") is not None), None)})
+                if q == "exercise" and mine.get("said"):
+                    d["exercise"].append((is_old, mine["said"]))
+                if is_old:
+                    q, mine = from_before(q, mine)
                 old = d["got"].get(q)
-                if q in ("medicines", "other", "sleep", "exercise") and old and old["ok"] and mine["ok"]:
-                    mine = joined(q, old, mine)
+                if q in ("medicines", "other") and old and old["ok"] and mine["ok"]:
+                    mine = joined(old, mine)
                 if mine["ok"] or not (old and old["ok"]):   # a later answer replaces an earlier one, unless it is unclear
                     d["got"][q] = mine
+    # several check-ins on one day, or an old one: the exercise is read once more, all of it together
+    again = [d for d in days.values() if len(d["exercise"]) > 1 or any(is_old for is_old, _ in d["exercise"])]
+    for d, got in zip(again, understand([[{"text": x, "q": "exercise", "tap": 1} for _, x in d["exercise"]] for d in again])):
+        if "exercise" in got:
+            d["got"]["exercise"] = got["exercise"]
     rows = []
     first, last = date.fromisoformat(min(days)), max(date.fromisoformat(max(days)), today or date.min)
     for n in range((last - first).days + 1):
         k = (first + timedelta(n)).isoformat()
-        d = days.get(k, {"status": "missing", "n_checkins": 0, "check": [], "got": {}, "words": []})      # a skipped day is data too
+        d = days.get(k, {"status": "missing", "n_checkins": 0, "check": [], "got": {}, "words": [], "old": False})      # a skipped day is data too
         g = {q: a for q, a in d["got"].items() if a["ok"]}
         v = lambda q, key="value": g.get(q, {}).get(key)
-        part = lambda q, key: d["got"].get(q, {}).get(key)  # half an answer ("20 minutes", no pace) still counts
+        did = v("exercise", "list")                         # [] is "none", and None is not answered
+        of = lambda kind, key: None if did is None else next((a.get(key) for a in did if a["kind"] == kind), 0 if key == "times" else None)
+        paces = {a["pace"] for a in did or [] if a.get("pace")}
+        o2 = v("other", "oxygen") or [None, None]
         words = " / ".join(x for x in d["words"] if x)
         sure, guess = find_medicines(words, meds)
-        r = {"day": k, "status": d["status"], "breathing_0_10": v("breathing"), "fatigue_0_10": v("fatigue"), "energy_0_10": v("fatigue", "energy"),
-             "medicines_as_usual": None if v("medicines") is None else v("medicines") == "same", "medicine_note": v("medicines", "text"),
-             "medicines_mentioned": "; ".join(sure) or None, "medicines_maybe": "; ".join(guess) or None,
-             "exercised": part("exercise", "value"), "exercise_minutes": part("exercise", "minutes"), "exercise_pace": part("exercise", "pace"), "exercise_min_per_mile": part("exercise", "mile"),
-             "exercise_note": part("exercise", "text"),
-             "oxygen_checked": v("oxygen", "checked"), "oxygen_low": v("oxygen", "low"), "oxygen_high": v("oxygen", "high"),
-             "sleep_trouble": v("sleep", "trouble"), "sleep_hours": part("sleep", "hours"), "sleep_note": v("sleep", "text"),
-             "other_note": v("other", "text"), "all_words": words or None}
+        r = {"day": k, "status": d["status"], "breathing_1_10": v("breathing"), "sleep_1_10": v("sleep"), "overall_1_10": v("overall"), "sleep_hours": d["got"].get("sleep", {}).get("hours"),
+             "exercised": v("exercise"), "exercise": g["exercise"]["show"] if did else None,
+             **{f"{kind}_{name}": of(kind, key) for kind in ("walk", "run", "yoga") for name, key in (("times", "times"), ("minutes", "minutes"), ("min_per_mile", "mile")) if (kind, key) != ("yoga", "mile")},
+             "exercise_minutes": sum(a["minutes"] or 0 for a in did) or None if did else None, "exercise_pace": "mixed" if len(paces) > 1 else next(iter(paces), None),
+             "medicine_note": v("medicines", "text"), "medicines_mentioned": "; ".join(sure) or None, "medicines_maybe": "; ".join(guess) or None,
+             "other_note": v("other", "text"), "oxygen_low": o2[0], "oxygen_high": o2[1], "all_words": words or None}
+        if any(before):                                     # from before version 8: 10 was the worst
+            r |= {"old_breathing_0_10": v("old_breathing"), "old_fatigue_0_10": v("old_fatigue"), "old_sleep_trouble": v("old_sleep", "trouble")}
         for t, rx in TOPICS.items():                        # blank = no words to search, which is not the same as "no"
             r[f"mentions_{t}"] = bool(re.search(rf"\b(?:{rx})\b", words, re.I)) if words else None
         if d["n_checkins"]:
             d["check"] += [f"{q}: {a['show']}" for q, a in d["got"].items() if not a["ok"]]
-        r |= {"not_answered": "; ".join(q for q in QUESTIONS if q not in d["got"]) if d["n_checkins"] else None,
+        r |= {"not_answered": "; ".join(q for q in QUESTIONS if q not in d["got"] and not (d["old"] and (q == "overall" or f"old_{q}" in d["got"]))) if d["n_checkins"] else None,
               "recorded_late": d.get("recorded_late"), "recorded_at": d.get("recorded_at"), "n_checkins": d["n_checkins"],
               "needs_check": "; ".join(dict.fromkeys(d["check"])) or None}
         r["not_answered"] = r["not_answered"] or None
         rows.append(r)
     con = duckdb.connect()
-    day_df, ans_df = pd.DataFrame(rows), pd.DataFrame(answers, columns=["day", "entry_id", "question", "answer", "words", "on_phone", "recorded_at", "files"])
+    day_df, ans_df = pd.DataFrame(rows), pd.DataFrame(answers, columns=["day", "entry_id", "question", "answer", "words", "on_phone", "recorded_at", "files", "starts_at"])
     for c in day_df.columns:
-        if c.startswith("mentions_") or c in ("medicines_as_usual", "recorded_late", "exercised", "oxygen_checked", "sleep_trouble"):
+        if c.startswith("mentions_") or c in ("recorded_late", "exercised", "old_sleep_trouble"):
             day_df[c] = day_df[c].astype("boolean")
-        elif c.endswith(("_0_10", "_minutes", "_low", "_high", "_hours", "_per_mile")):
+        elif c.endswith(("_1_10", "_0_10", "_times", "_minutes", "_low", "_high", "_hours", "_per_mile")):
             day_df[c] = day_df[c].astype("float64")
         elif c != "n_checkins":
             day_df[c] = day_df[c].astype("string")
     for c in ans_df.columns:
-        ans_df[c] = ans_df[c].astype("string")
+        ans_df[c] = ans_df[c].astype("float64" if c == "starts_at" else "string")
     for df, name in ((day_df, "days"), (ans_df, "answers")):
         con.register("t", df)
         out = str(HOME / f"{name}.parquet").replace("'", "''")
@@ -474,8 +498,7 @@ def show(n=14):
     if not f.exists():
         sys.exit("No table yet. Run: python pc/checkin.py run")
     path = str(f).replace("'", "''")
-    duckdb.sql(f"SELECT day, status, breathing_0_10 AS breathing, fatigue_0_10 AS fatigue, medicines_as_usual AS usual_meds, exercise_minutes AS exercise_min, coalesce(exercise_min_per_mile::VARCHAR || ' min/mile', exercise_pace) AS pace, "
-               f"oxygen_low AS oxygen, sleep_trouble, other_note, needs_check "
+    duckdb.sql(f"SELECT day, status, breathing_1_10 AS breathing, sleep_1_10 AS sleep, overall_1_10 AS overall, exercise, medicine_note, other_note, needs_check "
                f"FROM '{path}' ORDER BY day DESC LIMIT {int(n)}").show(max_width=200)
 
 

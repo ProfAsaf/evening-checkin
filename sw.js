@@ -1,6 +1,6 @@
 /* A copy of the page on the phone. Raise the number in CACHE with every change, or phones keep the old version.
    It only ever stores the page's own files, never recordings. */
-const CACHE = 'checkin-v7', STORE = 'checkin-ears-1';       // STORE holds the speech model; ears.js fills it
+const CACHE = 'checkin-v8', STORE = 'checkin-ears-1';       // STORE holds the speech model; ears.js fills it
 const CORE = ['./', './index.html', './style.css', './app.js', './understand.js', './talk.js', './ears.js', './mic.js', './ears/run.js', './voice/questions.mp3', './voice/replies.json', './voice/replies.bin', './config.js', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png'];
 self.addEventListener('install', (e) => e.waitUntil((async () => {
   const cache = await caches.open(CACHE);

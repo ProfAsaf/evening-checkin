@@ -2,8 +2,6 @@
    Answers in the person's own words are played back in their own voice: { ids } points at what the phone just heard. */
 (function (root) {
 'use strict';
-const ASKS = { 'What number?': 'what number', 'How long?': 'how long', 'Any change?': 'any change', 'What changed?': 'what changed', 'Any trouble?': 'any trouble', 'What was it?': 'what was it' };
-
 /* have = the recorded replies by name. A number and its unit are one recording if there is one, else put together. */
 function number(x, unit, have) {
   const whole = unit ? `${x} ${unit}` : String(x);
@@ -17,30 +15,25 @@ function time(min, have) {
   return [...number(Math.floor(min / 60), 'hours', have), 'and', ...number(min % 60, 'minutes', have)];
 }
 function missing(a, have) {                 // what is still unclear about a half-finished answer
-  const two = /^(?:Energy )?([\d.]+) or ([\d.]+)/.exec(a.show);
+  const two = /^([\d.]+) or ([\d.]+)/.exec(a.show);
   if (two) return [...number(+two[1], '', have), 'or', ...number(+two[2], '', have)];
-  if (/10 is worst$/.test(a.show)) return ['worst'];
-  return [/what number\?$/.test(a.show) ? 'what number' : /what pace\?$/.test(a.show) ? 'what pace' : /how long\?$/i.test(a.show) ? 'how long' : ASKS[a.show] || 'what was it'];
+  return [/10 is best$/.test(a.show) ? 'best' : /what number\?$/i.test(a.show) ? 'what number' : /what kind\?$/i.test(a.show) ? 'what kind' : 'what was it'];
 }
-const called = (q, a) => (a && !a.ok && /^Energy/.test(a.show) ? 'energy' : q);            // ask in the word he used
 function pace(a, have) {
-  const m = /, ([\d.]+) (min\/mile|mph|miles?)$/.exec(a.show);
-  return m ? number(+m[1], { 'min/mile': 'per mile', mph: 'mph' }[m[2]] || 'miles', have) : a.pace ? [a.pace] : [];
+  const m = /^([\d.]+) (min\/mile|mph|miles?)$/.exec(a.shown || '');
+  return m ? number(+m[1], { 'min/mile': 'per mile', mph: 'mph' }[m[2]] || 'miles', have) : a.pace && have[a.pace] ? [a.pace] : [];
 }
+const activity = (a, have) => [a.kind, ...(a.times > 1 ? [`${Math.min(a.times, 9)} times`] : []), ...(a.minutes ? time(a.minutes, have) : []), ...pace(a, have)];
 function sayAnswer(q, a, have) {
-  const own = () => (a.ids && a.ids.length ? ['you said', { ids: a.ids }] : ['noted']);
-  if (!a.ok) return [called(q, a), ...missing(a, have)];
-  if (q === 'medicines') return [q, ...(a.value === 'same' ? ['no change'] : own())];
-  if (q === 'exercise') return [q, ...(a.value ? [...time(a.minutes, have), ...pace(a, have)] : ['none'])];
-  if (q === 'oxygen') return [q, ...(!a.checked ? ['not checked'] : a.low === a.high ? number(a.low, 'percent', have) : [...number(a.low, '', have), 'to', ...number(a.high, 'percent', have)])];
-  if (q === 'sleep') return [q, ...(a.trouble ? ['trouble', ...(a.hours ? number(a.hours, 'hours', have) : [])] : ['no trouble'])];
-  if (q === 'other') return [q, ...(a.value ? own() : ['nothing'])];
-  return [q, ...number(a.value, '', have), ...(a.energy !== undefined ? ['energy', ...number(a.energy, '', have)] : [])];
+  if (!a.ok) return [q, ...missing(a, have)];
+  if (q === 'exercise') return [q, ...(a.value ? a.list.flatMap((x) => activity(x, have)) : ['none'])];
+  if (q === 'medicines' || q === 'other') return [q, ...(!a.value ? ['nothing'] : a.ids && a.ids.length ? ['you said', { ids: a.ids }] : ['noted'])];
+  return [q, ...number(a.value, '', have)];
 }
 function sayLeft(order, answers, have) {
   const left = order.filter((q) => !(answers[q] && answers[q].ok));
   if (!left.length) return ['all'];
-  return ['left', ...left.flatMap((q, i) => [...(i && i === left.length - 1 ? ['and'] : []), called(q, answers[q]), ...(answers[q] ? missing(answers[q], have) : [])]), 'go ahead'];
+  return ['left', ...left.flatMap((q, i) => [...(i && i === left.length - 1 ? ['and'] : []), q, ...(answers[q] ? missing(answers[q], have) : [])]), 'go ahead'];
 }
 function sayBack(order, answers, have) {
   const got = order.filter((q) => answers[q]);

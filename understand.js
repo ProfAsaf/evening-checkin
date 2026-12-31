@@ -1,27 +1,35 @@
 /* Turns what was said into answers. The phone uses this to fill in the screen while the person talks, and
    pc/checkin.py runs the same file (through Node) on the better transcript. Plain rules, no AI: what is not clear is asked, not guessed.
 
-   understand([{ text, q }]) -> { answers: { breathing: { ok, show, value }, ... }, next }
+   understand([{ text, q }]) -> { answers: { breathing: { ok, show, value }, ... }, next }. Scores go from 1 to 10, and 10 is always the best.
    guess (phone only) is the number a very short sound most resembles, used when the words make no sense.
    q is set when the person tapped a question to answer it again; everything in that piece then belongs to it. */
 (function (root) {
 'use strict';
-const ORDER = ['breathing', 'fatigue', 'medicines', 'exercise', 'oxygen', 'sleep', 'other'];
+const ORDER = ['breathing', 'sleep', 'overall', 'exercise', 'medicines', 'other'];
 
+/* Exercise is what he did: walking, running, yoga, or something else, each once or more. */
+const KINDS = {
+  walk: "walk\\w*|stroll\\w*|hik(?:e|es|ed|ing)|treadmill|steps",
+  run: "(?:ran|run|runs|runnings?)(?! (?:out|errands?|into|a (?:fever|temp\\w*)|over|late|low|down))|jog\\w*",
+  yoga: "yoga", bike: "bike[ds]?|biking|bicycl\\w*|cycl(?:e|ed|ing)|pedal\\w*", swim: "swim\\w*|swam", stretching: "stretch(?:ed|es|ing)?", weights: "weights|weight ?lifting|lifted", gym: "gym", rehab: "rehab|physical therapy",
+  dancing: "danc(?:e|ed|ing)", golf: "golf\\w*", tennis: "tennis|pickleball", pilates: "pilates", 'tai chi': "tai chi", elliptical: "elliptical", rowing: "rowing", stairs: "stairs", gardening: "garden\\w*|yard ?work|mow(?:ed|ing)", housework: "housework|chores",
+};
+const WORN = "tired|fatigued|exhausted|worn out|wiped(?: out)?|sleepy|drained|weary|lethargic|sluggish|run ?down|pooped|weak";
 const KEYS = {
   breathing: "breath\\w*|lungs?|(?:short-?)?winded|wheez\\w*|out of puff|gasping|respirat\\w*",
-  fatigue: "tired\\w*|fatigue\\w*|exhaust\\w*|worn out|wiped(?: out)?|sleepy|drained|weary|weariness|letharg\\w*|sluggish|run ?down|pooped|(?:felt|feel|feeling|was|am|i'm) (?:very |so |really |pretty |a bit |a little )*weak",
-  energy: "energy|energetic|stamina|pep",                        // the opposite of tiredness: 3 for energy is 7 for tiredness
-  medicines: "(?:(?:same|usual|regular|normal|no|any|new|extra|all|my|the) )*(?:medicines?|medications?|meds)|pills?|tablets?|capsules?|dose[sd]?|inhalers?|nebuli[sz]ers?|puffs?|prescri\\w*|drugs|vitamins?|supplements?|antibiotics?|steroids?|albuterol|prednisone|tylenol|ibuprofen|advil|aspirin|melatonin|mucinex|taken|skipped my|"
-    + "(?:took|take|used)(?!\\s+(?:a |my |the |some |it )?(?:long |short |quick |little |slow |easy |brisk )*(?:walk|nap|shower|bath|break|rest|easy|while|time|off|bike|stairs))",
-  exercise: "exercis\\w*|walk\\w*|ran|run|running|jog\\w*|bike[ds]?|biking|cycl\\w*|treadmill|swim\\w*|swam|gym|work(?:ed)? ?out|yoga|stretch\\w*|weights|stairs|hik(?:e|ed|ing)|steps|physical therapy|garden\\w*|danc\\w*|golf\\w*|rehab|elliptical|stroll\\w*|pedal\\w*|rowing|tennis|pickleball|pilates|tai chi|yard ?work|housework|chores|mow(?:ed|ing)|took it easy|sat around|stayed in bed|did nothing|didn't do anything|pace|minute[ -]miles?|miles? (?:an|per|a) hour|mph",
-  oxygen: "oxygen|o2|sats?|saturations?|pulse,? ?ox\\w*|oxi?meter|spo2|(?:[89]\\d|100)(?:\\.\\d)? percent(?! (?:better|sure|worse))",
-  sleep: "sle(?:ep|pt)\\w*|insomnia|awake|woke|wak(?:e|ing) up|waking|nap(?:ped)?|toss(?:ed|ing)|up (?:all|half the|most of the) night|nightmares?|restless|(?:good|bad|rough|great|terrible|awful|long) night|night's rest",
-  other: "heart rate|pulse(?! ?ox)|blood pressure|temperature|weigh\\w*|pain\\w*|headache\\w*|cough\\w*|fever|dizz\\w*|appetite|swollen|swelling|nause\\w*|phlegm|mucus|sneez\\w*|chills|unusual|out of the ordinary",
+  sleep: "sle(?:ep|pt)(?!y)\\w*|insomnia|awake|woke|wak(?:e|ing) up|waking|(?:felt|feel|feeling|well|fully)(?: \\w+)? rested|rested (?:well|badly|poorly)|toss(?:ed|ing)|up (?:all|half the|most of the) night|nightmares?|restless|(?:good|bad|rough|great|terrible|awful|long) night|(?:last|my|the) night (?:was|i'd say)|night's rest",
+  overall: "overall|in general|generally|all in all|on the whole|(?<!\\b(?:of|during|through|throughout|in|all|for|at|by) )(?:my|the|whole|entire) day (?:was|has been)|(?:good|bad|great|rough|okay|ok|decent|terrible|awful|lousy|tough|hard|average|normal) day|(?<=^ ?(?:and |so |but )?)today (?:was|has been)"
+    + `|(?<=(?:^|\\bi|\\bi've|\\bi'm|\\bi am|\\bbeen|\\bjust|\\breally) ?)(?:feel|felt|feeling)(?: (?:very|so|really|pretty|a bit|a little|kind of|about|like|maybe|just|not|too|an?))* (?:${WORN}|good|great|fine|ok|okay|well|alright|all right|normal|better|worse|bad|awful|terrible|rough|crummy|lousy|horrible|\\d+)`
+    + `|${WORN}|(?:low|no|little|lots of|plenty of|good|hardly any|full of) energy|energetic`,
+  medicines: "(?:(?:same|usual|regular|normal|no|any|new|extra|all|my|the) )*(?:medicines?|medications?|meds)|pills?|tablets?|capsules?|dose[sd]?|inhalers?|nebuli[sz]ers?|puffs?|prescri\\w*|drugs|vitamins?|supplements?|antibiotics?|steroids?|\\d+ (?:milligrams?|mg|mcg|micrograms?)|taken|skipped my"
+    + "|albuterol|prednisone|tylenol|ibuprofen|advil|aspirin|melatonin|mucinex|symbicort|spiriva|advair|trelegy|breo|ventolin|proair|singulair|benadryl|zyrtec|claritin"
+    + "|(?:took|take|used)(?! (?:it easy|[\\w-]+ off)\\b)(?!(?: [\\w-]+){0,5}? (?:walk\\w*|run|jog|hike|yoga|swim|ride|class|nap|shower|bath|break|rest|while|time|bike|stairs|treadmill|elliptical|dog))",
+  exercise: `exercis\\w*|work(?:ed)? ?out|${Object.values(KINDS).join('|')}|took it easy|sat around|stayed in bed|did nothing|didn't do anything|rested|rest day|pace|minute[ -]miles?|miles? (?:an|per|a) hour|mph`,
+  other: "oxygen|o2|sats?|saturations?|pulse,? ?ox\\w*|oxi?meter|spo2|tiredness|fatigue|weariness|lethargy|exhaustion|energy|stamina|nap(?:s|ped)?|heart rate|pulse|blood pressure|temperature|weigh(?:ed|s|t)?|pain\\w*|headache\\w*|cough\\w*|fever|dizz\\w*|appetite|swollen|swelling|nause\\w*|phlegm|mucus|sneez\\w*|chills|unusual|out of the ordinary|(?:nothing|anything) (?:else|new|to (?:add|report))",
 };
-const TOPICS = [...ORDER, 'energy'], ROW = (q) => (q === 'energy' ? 'fatigue' : q);       // energy is answered on the tiredness line
-const KEY = new RegExp(TOPICS.map((q) => `(?<${q}>\\b(?:${KEYS[q]})\\b)`).join('|'), 'g');
-const SCALE = { breathing: 1, fatigue: 1, energy: 1 };
+const KEY = new RegExp(ORDER.map((q) => `(?<${q}>\\b(?:${KEYS[q]})\\b)`).join('|'), 'g');
+const SCALE = { breathing: 1, sleep: 1, overall: 1 }, OPEN = { medicines: 1, other: 1 };      // a number from 1 to 10, 10 is the best; or whatever he says
 
 /* ---------- numbers ---------- */
 const SMALL = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
@@ -31,22 +39,23 @@ function tidy(text) {
   return ` ${text || ''} `.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/\bto-day\b/g, 'today').replace(/\s+/g, ' ')
     .replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/%/g, ' percent')
     .replace(/\b0 ?2(?= (?:was|is|were|level|levels|sats?|read|reading|said|at)\b)/g, 'o2').replace(/\bo[ -](?:2|two)\b/g, 'o2').replace(/\bpulse,? ox,?(?=\s)/g, 'pulse ox')                  // "O two"
-    .replace(/\ban ate\b/g, 'an 8').replace(/\bafore\b/g, 'a 4')                                  // how a small speech model hears "an eight", "a four"
+    .replace(/\bover[ -]all\b/g, 'overall').replace(/\b(an? [a-z]+)'s(?= *(?:$|[.,]))/g, '$1').replace(/^ (?:do|to|too) (?=(?:walks|runs)\b)/, ' 2 ')
+    .replace(/\ban ate\b/g, 'an 8').replace(/\bafore\b/g, 'a 4').replace(/\ba sex\b/g, 'a 6').replace(/\ba fi[sf]e\b/g, 'a 5')                                  // how a small speech model hears "an eight", "a four"
     .replace(new RegExp(`\\b(an?|of|on) (${ORD.join('|')})\\b(?! (?:time|day|of)\\b)`, 'g'), (m, a, w) => `${a} ${ORD.indexOf(w) + 3}`)
     .replace(new RegExp(`\\b(${Object.keys(TENS).join('|')})(?:[ -](${SMALL.slice(1, 10).join('|')}))?\\b`, 'g'), (m, t, o) => TENS[t] + (o ? SMALL.indexOf(o) : 0))
     .replace(/\b(?:a|one) hundred\b/g, '100')
     .replace(new RegExp(`\\b(${SMALL.filter((w) => w !== 'one').join('|')})\\b`, 'g'), (w) => SMALL.indexOf(w))
-    .replace(/\b(an?|was|is|say|it's|about|maybe|like|breathing|tiredness|tired|fatigue|energy|level|just|only) one\b(?! (?:of|thing|more)\b)/g, '$1 1')
+    .replace(/\b(an?|was|is|say|it's|about|maybe|like|breathing|sleep|slept|overall|level|just|only) one\b(?! (?:of|thing|more)\b)/g, '$1 1')
     .replace(/\bone (hours?|minutes?)\b/g, '1 $1').replace(/^ one[ .]*$/, ' 1 ')
     .replace(/\b(\d+) and a half\b/g, '$1.5').replace(/\b(\d+) point (\d)\b/g, '$1.$2')
-    .replace(/\b[01] ?(?:to|-) ?10\b/g, ' ').replace(/ ?(?:out of|\/) ?10\b/g, '')                // the scale itself, "0 to 10"
+    .replace(/\b(?:[01]|one) ?(?:to|-) ?10\b/g, ' ').replace(/ ?(?:out of|\/) ?10\b/g, '')                // the scale itself, "1 to 10"
     .replace(/\bbetween (\d+) and (\d+)/g, '$1 to $2');
 }
 // a number counts as a score only on its own: "a 6, ..." and "a 6 today" do, "2 kids", "6 hours" and "at 3" do not
-const AFTER = `(?=\\s*(?:$|[.,;!?)-]|(?:and|or|but|so|then|to|today|tonight|yesterday|overall|now|right|maybe|probably|i|i'd|i'm|for|on|in|at|with|when|after|before|because|most|all|this|the|just|again|too|also|though|which|if|until|during|by|no|not|yeah|um|uh|as|it|my|ish|same|nothing|${KEYS.breathing}|${KEYS.fatigue}|${KEYS.energy}|${KEYS.medicines})\\b))`;
+const AFTER = `(?=\\s*(?:$|[.,;!?)-]|(?:and|or|but|so|then|to|today|tonight|yesterday|overall|now|right|maybe|probably|i|i'd|i'm|for|on|in|at|with|when|after|before|because|most|all|this|the|just|again|too|also|though|which|if|until|during|by|no|not|yeah|um|uh|as|it|my|ish|same|nothing|${KEYS.breathing}|${KEYS.sleep}|${KEYS.medicines}|walk\\w*|yoga)\\b))`;
 const SCORE = new RegExp(`(?<![\\d.:$])(?<!\\b(?:at|until|till|since|by) )(\\d+(?:\\.\\d+)?)(?![\\d:]|\\.\\d)${AFTER}`, 'g');
-const scores = (t) => [...new Set([...t.matchAll(SCORE)].map((m) => +m[1]).filter((n) => n <= 10))];
-const BARE = /^(?:um|uh|like|maybe|about|probably|a|an|it's|it was|was|is|i'd say|say|just|only|\s)*\d+(?:\.\d+)?(?: today| tonight| i'd say)?$/;
+const scores = (t) => [...new Set([...t.matchAll(SCORE)].map((m) => +m[1]).filter((n) => n >= 1 && n <= 10))];
+const BARE = /^(?:then|um|uh|like|maybe|about|probably|a|an|it's|it was|was|is|i'd say|say|just|only|\s)*\d+(?:\.\d+)?(?: today| tonight| i'd say)?$/;
 
 /* ---------- reading each answer ---------- */
 const NO = /^(?:um |uh |oh )?(?:no|nope|nah|none|nothing|not really|not today)\b/, YES = /^(?:um |uh |oh )?(?:yes|yeah|yep|yup|i did)\b/;
@@ -93,83 +102,109 @@ function lengths(t) {
 }
 const PACE = [['easy', /\b(?:slow\w*|eas(?:y|ily)|light\w*|gentl[ey]|leisurely|relaxed|not (?:too |very |so |that )?(?:fast|hard|quick))\b/],
   ['hard', /\b(?:fast|brisk\w*|hard|intens\w*|vigorous\w*|quick\w*|strenuous)\b/], ['moderate', /\b(?:moderate\w*|medium|normal|steady|regular|average|ok|okay)\b/]];
+/* Everything he did, in order: { kind, times, minutes, pace, mile }. The same thing said twice is one walk; "another", or another time of day, makes two. */
+const KIND = new RegExp(Object.entries(KINDS).map(([k, rx]) => `(?<${k.replace(' ', '_')}>\\b(?:${rx})\\b)`).join('|'), 'g');
+const NOT = new RegExp(`\\b(?:no|not|didn't|did not|don't|couldn't|could not|haven't|instead of|skipped)(?: (?:go|do|any|get to|a|my|the|for|much of a))*(?: (?:exercis\\w*|(?:${Object.values(KINDS).join('|')})(?! (?:much|far|long|a lot))))(?:,? (?:or|and) (?:${Object.values(KINDS).join('|')}))*\\b`, 'g');
+const AGAIN = /\b(?:another|again|more|second|later|then|afternoon|evening|tonight|night)\b/;
+const PARTS = [/\bmorning\b/, /\b(?:noon|midday|lunch\w*)\b/, /\bafternoon\b/, /\b(?:evening|tonight|night|dinner|supper)\b/];
+function mentions(t) {
+  const out = [];
+  let loose = '';                                              // "30 minutes, walking": said before the word it belongs to
+  for (const atom of t.replace(NOT, ' ').split(/,|\s(?=(?:and|but|then|plus|followed|after|before)\b(?! a half))/)) {
+    let m = [...atom.matchAll(KIND)].map((x) => ({ kind: Object.keys(KINDS).find((k) => x.groups[k.replace(' ', '_')]), at: x.index, end: x.index + x[0].length, word: x[0] }));
+    if (m.some((x) => x.word !== 'treadmill' && x.word !== 'steps')) m = m.filter((x) => x.word !== 'treadmill' && x.word !== 'steps');      // "ran on the treadmill"
+    m = m.filter((x, i) => !i || x.kind !== m[i - 1].kind);
+    if (!m.length) { if (out.length) out[out.length - 1].t += `, ${atom}`; else loose += `${atom}, `; continue; }
+    const first = atom.slice(0, m[0].at).search(LENGTH) >= 0;                                   // "20 minutes of walking 10 minutes of yoga"
+    m.forEach((x, i) => out.push({ kind: x.kind, t: atom.slice(!i ? 0 : first ? m[i - 1].end : x.at, i === m.length - 1 ? undefined : first ? x.end : m[i + 1].at) }));
+    if (loose) { out[0].t = loose + out[0].t; loose = ''; }
+  }
+  return { out, loose };
+}
+function details(t) {
+  const r = rate(t), n = [...t.matchAll(/\b(\d|a couple(?: of)?)(?: (?:\d+[ -]minute|[a-z]+))?(?: [a-z]+)? (?:walks|runs|jogs|times|sessions|classes|hikes|rides|swims|strolls)\b/g)].map((m) => +m[1] || 2).pop();
+  let minutes = lengths(r.rest), { mile, shown } = r, times = n || (/\btwice\b/.test(t) ? 2 : 1);
+  if (minutes === null) { const b = /(?:^|[,.] ?)\s*(?:about |maybe |like |for )*(\d+)\s*(?=$|[,.])/.exec(r.rest.trim()); if (b && +b[1] > 0) minutes = +b[1]; }
+  if (minutes === null) { const b = /\bfor (?:about |like |maybe |around )*(\d+)\s*(?=$|,)/.exec(r.rest); if (b && +b[1] >= 5) minutes = +b[1]; }                // "yoga for twenty"
+  if (times > 1 && minutes && (/\b(?:each|apiece)\b/.test(t) || /\b\d \d+[ -]minute\b/.test(t) || /\b(?:minutes?|hours?) (?:twice|\d times)\b|\b(?:twice|\d times)(?: today)? for\b/.test(t))) minutes *= times;
+  if (times === 1) times = Math.max(1, PARTS.filter((p) => p.test(t)).length);
+  if (minutes === null && mile && r.miles) minutes = Math.round(mile * r.miles);                // "2 miles at a 20-minute pace"
+  if (!mile && minutes && r.miles && minutes / r.miles >= 4 && minutes / r.miles <= 90) { mile = tenth(minutes / r.miles); shown = `${r.miles} mile${r.miles === 1 ? '' : 's'}`; }
+  return { times, minutes, pace: (PACE.find((p) => p[1].test(t)) || [null])[0], mile, shown };
+}
+function activities(t) {
+  const { out, loose } = mentions(t), list = [];
+  for (const { kind, t: said } of out) {
+    const b = { kind, ...details(said) }, a = list.find((x) => x.kind === kind);
+    if (!a) { list.push(b); continue; }
+    if (!AGAIN.test(said) && (!a.minutes || !b.minutes || a.minutes === b.minutes)) {           // the same one, said again or with more detail
+      Object.assign(a, { times: Math.max(a.times, b.times), minutes: a.minutes || b.minutes, pace: b.pace || a.pace, ...(b.mile ? { mile: b.mile, shown: b.shown } : {}) });
+      continue;
+    }
+    const mile = a.mile && b.mile && a.minutes && b.minutes ? tenth((a.minutes + b.minutes) / (a.minutes / a.mile + b.minutes / b.mile)) : null;       // total time over total distance
+    Object.assign(a, { times: a.times + b.times, minutes: (a.minutes || 0) + (b.minutes || 0) || null, pace: a.pace && b.pace && a.pace !== b.pace ? 'mixed' : a.pace || b.pace, mile, shown: mile && `${mile} min/mile` });
+  }
+  return { list, loose };
+}
+const long = (min) => (min >= 90 && min % 30 === 0 ? `${min / 60} hours` : `${min} min`);
+const title = (a) => a.kind.charAt(0).toUpperCase() + a.kind.slice(1) + (a.times > 1 ? ` ×${a.times}` : '');
+const describe = (a) => [title(a) + (a.minutes ? `${a.times > 1 ? ',' : ''} ${long(a.minutes)}` : ''), a.shown || a.pace].filter(Boolean).join(', ');
 const READ = {
-  scale(t) {
-    const n = scores(t);
-    if (n.length === 1 && doubtful(t, n[0])) return { ok: false, show: `${n[0]}? 10 is worst`, doubt: n[0] };
-    return n.length === 1 ? { ok: true, show: String(n[0]), value: n[0] } : n.length ? { ok: false, show: `${n.slice(0, 3).join(' or ')}?` } : { ok: false, show: 'What number?' };
-  },
-  medicines(t) {
-    let same = false;
-    const rest = t.replace(/\b(?:no|not|nothing|didn't|did not|haven't|without) (?:any |other )?(?:extra|miss\w*|skip\w*|forg[eo]t\w*|chang\w*|new|different)\b/g, () => { same = true; return ' '; })
-      .replace(/\b(?:took|taken|take) (?:all )?(?:of )?(?:my|the) (?:usual |regular |normal |same |daily )?(?:pills|meds|medicines?|medications?)\b/g, () => { same = true; return ' '; });
-    if (/\b(?:extra|miss\w*|skip\w*|forgot\w*|instead|didn't|did not|stopp?\w*|start\w*|new|doubled?|ran out|twice|more|less|different|took|taken|used|another|\d+ (?:times|puffs?|pills?))\b/.test(rest)) return { ok: true, show: nice(t), value: 'changed', text: nice(t) };
-    if (same || /\b(?:same|usual|normal|regular)\b/.test(rest) || NO.test(t.trim())) return { ok: true, show: 'No change', value: 'same', text: nice(t) };
-    if (YES.test(t.trim()) || /\bchang\w*/.test(t)) return { ok: false, show: 'What changed?' };
-    return { ok: false, show: 'Any change?' };
+  scale(t, q) {
+    const n = scores(t), h = q === 'sleep' && /\b(\d+(?:\.\d+)?)(?: (?:to|or) \d+)? hours?\b/.exec(t), more = h ? { hours: +h[1] } : {};
+    if (n.length === 1 && doubtful(t, n[0])) return { ok: false, show: `${n[0]}? 10 is best`, doubt: n[0], ...more };
+    return n.length === 1 ? { ok: true, show: String(n[0]), value: n[0], ...more } : { ok: false, show: n.length ? `${n.slice(0, 3).join(' or ')}?` : 'What number?', ...more };
   },
   exercise(t) {
-    const pace = (PACE.find((p) => p[1].test(t)) || [null])[0], r = rate(t);
-    let min = lengths(r.rest), { mile, shown } = r;
-    if (min === null) { const b = /(?:^|[,.] ?)\s*(?:about |maybe |like |for )*(\d+)\s*(?=$|[,.])/.exec(r.rest.trim()); if (b && +b[1] > 0) min = +b[1]; }
-    if (min === null && mile && r.miles) min = Math.round(mile * r.miles);                       // "2 miles at a 20-minute pace"
-    if (!mile && min && r.miles && min / r.miles >= 4 && min / r.miles <= 90) { mile = tenth(min / r.miles); shown = `${r.miles} mile${r.miles === 1 ? '' : 's'}`; }
-    if (min === null && !mile && /\b(?:no|nope|nah|none|didn't|did not|not today|nothing|couldn't|rest day|skipped|took it easy|sat around|stayed in bed)\b/.test(t)) return { ok: true, show: 'None', value: false, text: nice(t) };
-    const len = min === null ? '' : min >= 90 && min % 30 === 0 ? `${min / 60} hours` : `${min} min`;
-    const how = shown || pace;
-    return { ok: !!(min && how), show: min && how ? `${len}, ${how}` : min ? `${len}, what pace?` : how ? `${nice(how)}, how long?` : 'How long?', value: true, minutes: min, pace, mile, text: nice(t) };
-  },
-  oxygen(t) {
-    const n = [...t.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)(?![\d.]*\d)(?! ?(?:minutes?|hours?|times?|pounds|degrees|beats))/g)].map((m) => +m[1]).filter((x) => x >= 50 && x <= 100);
-    if (n.length) { const lo = Math.min(...n), hi = Math.max(...n); return { ok: true, show: lo === hi ? `${lo}%` : `${lo} to ${hi}%`, checked: true, low: lo, high: hi }; }
-    if (/\b(?:didn't|did not|haven't|no|nope|nah|not|forgot|never)\b/.test(t)) return { ok: true, show: 'Not checked', checked: false };
-    return { ok: false, show: 'What number?' };
-  },
-  sleep(t) {
-    const h = /\b(\d+(?:\.\d+)?)(?: to \d+)? hours?\b/.exec(t), hours = h ? +h[1] : null;
-    let fine = false;
-    const rest = t.replace(/\b(?:no|not|without|didn't have|did not have) (?:any |much |a |too |really )*(?:trouble|problems?|issues?|bad|difficult\w*)\b/g, () => { fine = true; return ' '; });
-    if (YES.test(t.trim()) || /\b(?:trouble|bad|badly|poorly|couldn't|could not|didn't|did not|woke|waking|awake|terrible|terribly|rough|awful|restless|toss(?:ed|ing)|up (?:all|half the|most of the) night|nightmares?|interrupted|lousy|insomnia|hardly|barely|only|little|not (?:very |so |too |that )?(?:well|good|great|much))\b/.test(rest)) {
-      return { ok: true, show: hours ? `Trouble, ${hours} hours` : 'Trouble', trouble: true, hours, text: nice(t) };
+    const { list, loose } = activities(t);
+    if (list.length) {                                         // brief: when it is too long for the screen, what he did matters more than how long
+      const all = list.map(describe).join(' + '), some = list.map((a) => title(a) + (a.minutes ? ` ${long(a.minutes)}` : '')).join(' + ');
+      return { ok: true, show: all, ...(all.length > 32 ? { brief: some.length > 32 ? list.map(title).join(' + ') : some } : {}), value: true, list, text: nice(t) };
     }
-    if (fine || NO.test(t.trim()) || /\b(?:fine|good|great|well|ok|okay|alright|normal|solid|sound|soundly|perfect\w*|excellent|wonderful\w*|like a (?:baby|log|rock)|(?:straight|right|all the way) through|through the night|no (?:trouble|problems?)|better)\b/.test(rest)) return { ok: true, show: 'No trouble', trouble: false, hours, text: nice(t) };
-    return { ok: false, show: 'Any trouble?', hours };
+    const min = lengths(rate(loose).rest);
+    if (min === null && /\b(?:no|nope|nah|none|didn't|did not|not today|nothing|couldn't|rest day|rested|skipped|took it easy|sat around|stayed in bed)\b/.test(t)) return { ok: true, show: 'None', value: false, list, text: nice(t) };
+    return { ok: false, show: min ? `${long(min)}, what kind?` : 'What kind?', value: true, list, minutes: min, text: nice(t) };
   },
+  medicines: (t) => ({ ok: true, show: nice(t), value: true, text: nice(t) }),                  // his own words, as they are
   other(t) {
-    const left = t.replace(DONE, ' ').replace(/\b(?:no|nope|nah|none|nothing|not|really|else|unusual|other|than|that|to|add|report|new|much|today|just|i|don't|think|so|but|everything|is|was|fine|normal|good|out of the ordinary|special|happened|weird|strange|odd|different|anything|can|of|major|big|at all|really|it|it's|all|the same|as usual|no|worth mentioning|comes to mind|for)\b/g, ' ');
+    const left = t.replace(DONE, ' ').replace(/\b(?:no|nope|nah|none|nothing|not|really|else|unusual|other|notes?|than|that|to|add|report|new|much|today|just|i|don't|think|so|but|everything|is|was|fine|normal|good|out of the ordinary|special|happened|weird|strange|odd|different|anything|can|of|major|big|at all|it|it's|all|the same|as usual|worth mentioning|comes to mind|for)\b/g, ' ');
     if (!/[a-z]{2}/.test(left)) return { ok: true, show: 'Nothing', value: false };
-    return YES.test(t.trim()) && t.trim().split(' ').length < 3 ? { ok: false, show: 'What was it?' } : { ok: true, show: nice(t), value: true, text: nice(t) };
+    if (YES.test(t.trim()) && t.trim().split(' ').length < 3) return { ok: false, show: 'What was it?' };
+    const text = nice(t.replace(/,? (?:and |but )?(?:no|nope|nothing(?: else)?)$/, '')), n = OXYGEN.test(t) ? [...t.replace(/\b\d+ ?(?:minutes?|hours?|times?|pounds|degrees|beats)\b/g, ' ').replace(/\b(?:heart rate|pulse(?! ?ox)|temperature|weight?|blood pressure)\b[^,]*/g, ' ').matchAll(/(?<![\d.])\d+(?:\.\d+)?/g)].map(Number).filter((x) => x >= 50 && x <= 100) : [];
+    return { ok: true, show: text, value: true, text, ...(n.length ? { oxygen: [Math.min(...n), Math.max(...n)] } : {}) };
   },
 };
-const read = (q, t) => READ[SCALE[q] ? 'scale' : q](t);
-/* "Good, an eight" and "terrible, a one" do not fit a scale where 10 is the worst, so the number is checked, not believed. */
-const mood = (t) => { const s = t.replace(/\b(?:not|wasn't|isn't|never|nothing|no) (?:\w+ ){0,2}?(?:good|great|fine|easy|bad|terrible|awful|horrible|hard|rough)\b/g, ' ').replace(/\ba good (?=\d)/g, ' ');
-  return { good: /\b(?:good|great|fine|easy|perfect|excellent|wonderful|no (?:trouble|problems?|issues?))\b/.test(s), bad: /\b(?:bad|terrible|awful|horrible|hard|rough)\b/.test(s) }; };
-const doubtful = (t, n) => { const m = mood(t); return (m.good && !m.bad && n >= 7) || (m.bad && !m.good && n <= 2) || (n >= 7 && /\b(?:not|wasn't|isn't) (?:\w+ ){0,2}?(?:tired|fatigued|exhausted|short of breath|winded)\b/.test(t)); };
-/* The same for energy, where 10 is the best: "low energy, an eight" most likely means tiredness. */
-const crossed = (t, n) => { const m = mood(t), low = m.bad || /\b(?:low|no|little|less|not (?:much|a lot of|good|great)|hardly any|zero|gone)\b/.test(t.replace(/\bno,/g, ' ')); return low ? n >= 6 : (m.good || /\b(?:high|lots of|plenty of|full of|a lot of)\b/.test(t)) && n <= 4; };
-/* The tiredness line: what was said about tiredness counts first, otherwise energy turned around. */
-function tiredness(tired, energy) {
-  const d = tired ? read('fatigue', tired) : null, n = energy ? scores(energy) : [], e = n.length === 1 ? n[0] : null;
-  if (d && (d.ok || scores(tired).length || e === null)) return e === null || !d.ok ? d : Object.assign(d, { energy: e });
-  return e !== null ? { ok: true, show: `${tenth(10 - e)} (energy ${e})`, value: tenth(10 - e), energy: e } : { ok: false, show: n.length ? `Energy ${n[0]} or ${n[1]}?` : 'Energy: what number?' };
+const OXYGEN = /\b(?:oxygen|o2|sats?|saturations?|pulse,? ?ox\w*|oxi?meter|spo2)\b/;
+const read = (q, t) => READ[SCALE[q] ? 'scale' : q](t, q);
+/* "Terrible, a nine" does not fit a scale where 10 is the best, and "shortness of breath was a seven" could mean either, so the number is checked, not believed. */
+const FINE = 'good|great|fine|easy|perfect|excellent|wonderful|amazing', POOR = `bad|badly|poorly|terribl[ey]|awful|horrible|hard|rough|lousy|insomnia|restless|toss(?:ed|ing)|nightmares?|up all night|trouble|problems?|short of breath|winded|wheezing|wheezy|out of puff|gasping|(?:low|no|little) energy|${WORN}`;
+const FLIP = new RegExp(`\\b(?:not|wasn't|isn't|never|nothing|no|without|didn't) (?:\\w+ ){0,2}?(?:(${FINE}|well|energetic)|(${POOR}))\\b`, 'g');
+function doubtful(t, n) {
+  const s = t.replace(/\ba (?:good|great) (?=\d)/g, ' ').replace(/\bno energy\b/g, 'low energy').replace(FLIP, (m, fine) => (fine ? ' bad ' : ' good '))
+    .replace(new RegExp(`\\b(?:a (?:little|bit)|slightly|somewhat|kind of|sort of) (?:${POOR})\\b`, 'g'), ' ');
+  if (/\b(?:shortness of breath|breathlessness|(?:trouble|difficulty) breathing|wheezing)\b/.test(t)) return true;
+  const fine = new RegExp(`\\b(?:${FINE}|slept (?:\\w+ )?well|like a (?:baby|log|rock)|soundly|lots of energy)\\b`).test(s), poor = new RegExp(`\\b(?:${POOR})\\b`).test(s);
+  return (fine && !poor && n <= 3) || (poor && !fine && n >= 7);
 }
 
-const KEY_OF = (t) => { const m = [...t.matchAll(KEY)][0]; return m ? TOPICS.find((k) => m.groups[k]) : null; };
+const KEY_OF = (t) => { const m = [...t.matchAll(KEY)][0]; return m ? ORDER.find((k) => m.groups[k]) : null; };
 /* A few words where a number was asked for: "for" is a four. Otherwise the words themselves, so the screen asks again. */
 const ALIKE = { for: 4, fore: 4, vor: 4, do: 2, to: 2, too: 2, won: 1, want: 1, ate: 8, late: 8, hate: 8, x: 6, sex: 6, sicks: 6, vive: 5, then: 10, tree: 3, free: 3 };
+const bare = (t) => t.replace(/^(?:(?:an?|the|about|maybe|like|um|uh|it's|it was) )+/, '');
 function attempt(t, guess) {
-  const w = t.replace(/^(?:(?:an?|the|about|maybe|like|um|uh|it's|it was) )+/, '').replace(/[^a-z]/g, '');
+  const w = bare(t).replace(/[^a-z]/g, '');
   return Object.hasOwn(ALIKE, w) ? String(ALIKE[w]) : guess != null ? String(guess) : t;
 }
-const short = (t) => t.split(' ').length <= 3 && !scores(t).length && t.search(KEY) < 0 && !NO.test(t) && !YES.test(t) && !DONE.test(t);
+const short = (t) => bare(t).split(' ').length <= 2 && !scores(t).length && t.search(KEY) < 0 && !NO.test(t) && !YES.test(t) && !DONE.test(t);
 
-/* "What pace?" "Twenty minutes." That is the pace, not more walking. */
+/* "I walked 30 minutes." "Twenty minutes." That is the pace, not more walking. */
 const PLAIN = new RegExp(`^(?:um |uh |at |for )*${ABOUT}(\\d+(?:\\.\\d+)?)(${MIN})?$`);
 function asPace(had, t) {
-  const a = had && read('exercise', had), m = PLAIN.exec(t);
-  return a && !a.ok && a.minutes && m && +m[1] !== a.minutes && +m[1] >= 10 && +m[1] <= 45 ? `${m[1]} minute pace` : t;
+  const a = activities(had).list.pop(), m = PLAIN.exec(t);
+  return a && a.kind !== 'yoga' && a.minutes && !a.mile && !a.pace && m && +m[1] !== a.minutes && +m[1] >= 10 && +m[1] <= 45 ? `${m[1]} minute pace` : t;
 }
+/* Does this piece, which names no topic, add to the exercise just mentioned? "Twenty minutes." "Slow." */
+const adds = (t) => (minutes(t) !== null || rate(t).mile !== null || PLAIN.test(t) || /\b(?:slow\w*|easy|brisk\w*|fast|leisurely|twice|\d times)\b/.test(t)) && t.split(' ').length < 9;
 
 /* Could this piece, which names no topic, be an answer to question q? "strong" leaves out a plain yes or no. */
 function fits(q, t, strong) {
@@ -177,8 +212,6 @@ function fits(q, t, strong) {
   if (!strong && (NO.test(t) || YES.test(t))) return true;
   if (q === 'medicines') return /\b(?:same|usual|chang\w*|extra|missed|skipped)\b/.test(t);
   if (q === 'exercise') return minutes(t) !== null || /\b(?:not today|rest day)\b/.test(t);
-  if (q === 'oxygen') return /\bpercent\b/.test(t) || /\b(?:didn't|did not|haven't|forgot to) check\b/.test(t) || (read('oxygen', t).low || 0) >= 70;
-  if (q === 'sleep') return !strong && /\b(?:fine|good|great|well|bad|badly|ok|okay|rough|terrible)\b/.test(t);
   return !strong;
 }
 
@@ -186,8 +219,8 @@ function fits(q, t, strong) {
 const clean = (s) => s.toLowerCase().replace(/\u2019/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
   .replace(/^(.{3,}?)(?: \1)+(?: \S+){0,2}$/, '$1').replace(/^((\S+) .+) \2$/, '$1')                                              // a small speech model sometimes repeats itself
   .replace(/^(?:(?:okay|ok|um|uh|so|and|now|please|hey|can you|could you|would you) )+(?=\S)/, '').replace(/ (?:please|now|to me|sir)$/, '');
-const NAMES = { breathing: 'breathing', tiredness: 'fatigue', fatigue: 'fatigue', tired: 'fatigue', medicines: 'medicines', medicine: 'medicines', medications: 'medicines', medication: 'medicines', meds: 'medicines', pills: 'medicines',
-  exercise: 'exercise', walk: 'exercise', pace: 'exercise', oxygen: 'oxygen', sleep: 'sleep', sleeping: 'sleep', energy: 'energy', 'energy level': 'energy', 'fatigue level': 'fatigue', o: 'oxygen', 'anything unusual': 'other', 'anything else': 'other', unusual: 'other' };
+const NAMES = { breathing: 'breathing', sleep: 'sleep', sleeping: 'sleep', overall: 'overall', 'overall score': 'overall', exercise: 'exercise', walk: 'exercise', walking: 'exercise', run: 'exercise', yoga: 'exercise', pace: 'exercise',
+  medicines: 'medicines', medicine: 'medicines', medications: 'medicines', medication: 'medicines', meds: 'medicines', pills: 'medicines', other: 'other', others: 'other', 'other notes': 'other', 'other note': 'other', notes: 'other', 'anything else': 'other' };
 const CHANGE = new RegExp(`^(?:change|redo|re do|fix|correct)(?: my| the)? (${Object.keys(NAMES).join('|')})(?: again| answer)?$`);
 const COMMANDS = [
   ['done', /^(?:i'm |i am |we're |all )?(?:done|finished)$|^(?:done it|finish|save|save it|stop|stop recording|end recording)$/],
@@ -204,7 +237,7 @@ function command(text) {
     const s = clean(m[2]), c = COMMANDS.find((x) => x[1].test(s)), change = CHANGE.exec(s);
     if (c || change) {
       const before = command(m[1]);                        // "Read it back. Read it back."
-      return { do: c ? c[0] : 'change', q: change ? ROW(NAMES[change[1]]) : null, as: change ? NAMES[change[1]] : null, rest: before ? before.rest : m[1] };
+      return { do: c ? c[0] : 'change', q: change ? NAMES[change[1]] : null, rest: before ? before.rest : m[1] };
     }
   }
   return null;
@@ -216,26 +249,19 @@ function understand(pieces) {
   const got = {}, from = {};                // q -> what was said about it, and in which pieces
   let now = 0;
   let last = null;                          // the question answered or mentioned last
-  const state = (q) => (ROW(q) === 'fatigue' ? (got.fatigue || got.energy ? tiredness(got.fatigue, got.energy) : null) : got[q] ? read(q, got[q]) : null);
+  const state = (q) => (got[q] ? read(q, got[q]) : null);
   const answered = (q) => { const s = state(q); return !!(s && s.ok); };
   const next = () => {                      // the first open question after the last one, then any skipped earlier
-    const from = last ? ORDER.indexOf(ROW(last)) + 1 : 0;
+    const from = last ? ORDER.indexOf(last) + 1 : 0;
     return [...ORDER.slice(from), ...ORDER.slice(0, from)].find((q) => !answered(q)) || null;
   };
   const put = (q, t, fresh, inSentence) => {
     if (got[q] && !fresh && !inSentence) {
       if (q === 'exercise') t = asPace(got[q], t);
-      // "20 minutes, slow" after "I walked 20 minutes" is the same walk, not another one
-      if (q === 'exercise' && minutes(t) && minutes(t) === minutes(got[q]) && !/\b(?:another|again|more|second|later|then|afternoon|evening|tonight)\b/.test(t)) t = [rate(t).rest.replace(LENGTH, ' '), ...rate(t).said].join(' ').replace(/\s+/g, ' ').trim();
-      else if (q !== 'exercise' && got[q].includes(t)) { last = q; return; }
+      if (got[q].includes(t) && !AGAIN.test(t)) { last = q; return; }
     }
     from[q] = fresh || !got[q] ? [now] : [...new Set([...from[q], now])];
     got[q] = fresh || !got[q] ? t : `${got[q]}, ${t}`; last = q;
-    if (q !== 'energy') return;
-    const n = scores(got.energy);
-    // "low energy, an eight": the number is asked again, as tiredness
-    if (n.length === 1 && crossed(got.energy, n[0])) { got.fatigue = got.energy.replace(SCORE, ' ').replace(/\s+/g, ' ').trim(); from.fatigue = from.energy; delete got.energy; last = 'fatigue'; }
-    else if (!n.length && got.fatigue && !answered('fatigue')) last = 'fatigue';           // "tired, no energy": a number that follows is tiredness
   };
   let target = null;
 
@@ -246,8 +272,7 @@ function understand(pieces) {
     if (piece.q) {                          // tapped: this replaces the old answer
       const t = all.replace(/[.?!;]+(?=\s|$)/g, ',').replace(/\s+/g, ' ').trim().replace(/,$/, '');
       if (!FILLER.test(t)) {
-        const word = piece.q === 'fatigue' || piece.q === 'energy' ? KEY_OF(t) : null, q = ['fatigue', 'energy'].includes(word) ? word : piece.q === 'fatigue' && piece.tap === target && last === 'energy' ? 'energy' : piece.q;
-        if (ROW(q) === 'fatigue' && piece.tap !== target) { delete got.fatigue; delete got.energy; }
+        const q = piece.q;
         const say = SCALE[q] && short(t) ? attempt(t, piece.guess) : t;
         put(q, say, piece.tap !== target || (SCALE[q] && scores(say).length > 0)); target = piece.tap;
       }
@@ -258,23 +283,23 @@ function understand(pieces) {
       if (FILLER.test(s)) continue;
       // "No, 7" or "actually 7" right after a score corrects it
       const fix = /^(?:no|nope|wait|actually|sorry|i mean|make that|or|maybe)\b[\s,]+(?:it's |it was |more like |about |like |maybe |actually |make that |a |an )*(\d+(?:\.\d+)?)$/.exec(s);
-      if (fix && last && (SCALE[last] || last === 'oxygen') && got[last] && +fix[1] <= (SCALE[last] ? 10 : 100)) {
+      if (fix && last && SCALE[last] && got[last] && +fix[1] <= 10) {
         put(last, /^(?:or|maybe)\b/.test(s) ? `${got[last]} or ${fix[1]}` : fix[1], true);
         continue;
       }
       const redo = /^(?:no|nope|wait|actually|sorry|i mean|make that)\b[\s,]+(.*)$/.exec(s);         // "No, 40 minutes" changes how long
-      if (redo && last === 'exercise' && got[last] && minutes(got[last]) && minutes(redo[1])) {
-        const r = rate(got[last]);
-        put(last, [r.rest.replace(LENGTH, ' ').replace(/\s+/g, ' ').trim(), ...r.said, redo[1]].join(', '), true);
+      if (redo && last === 'exercise' && got[last] && minutes(got[last]) && minutes(redo[1]) && redo[1].search(KEY) < 0) {
+        const m = [...rate(got[last]).rest.matchAll(LENGTH)].pop();                                 // the last length said is the one being corrected
+        put(last, got[last].slice(0, m.index) + ` ${redo[1]} ` + got[last].slice(m.index + m[0].length), true);
         continue;
       }
       const unsure = last && SCALE[last] ? state(last) : null;                          // "8? 10 is worst": "yes" or "no"
       if (unsure && unsure.doubt !== undefined && s.split(' ').length < 4 && !scores(s).length && (YES.test(s) || /^(?:right|correct|that's right)$/.test(s) || NO.test(s))) { put(last, NO.test(s) ? 'no' : String(unsure.doubt), true); continue; }
       const open = last && SCALE[last] && got[last] && !answered(last) ? last : next();
       if (SCALE[open] && short(s) && !ORDER.some((q) => q !== 'other' && fits(q, s, true))) { put(open, attempt(s, piece.guess), true); continue; }
-      // "No, my oxygen was 96" or "Change my oxygen to 96": about oxygen only, and instead of what was said before
-      const over = /^(?:(?:no|nope|yes|yeah)\b[\s,]+(?=(?:my|the|i|i'm|i've|actually|change|fix)\b)|(?:wait|actually|sorry|i mean|oh)\b[\s,]+|(?:change|fix|correct|redo) (?:my |the )?)+(?=(.*))/.exec(s), instead = over && over[1].search(KEY) >= 0;
-      if (instead) s = over[1];
+      // "No, my breathing was a 5" or "Change my sleep to 6": about that only, and instead of what was said before (notes are only ever added to)
+      const over = /^(?:(?:no|nope|yes|yeah)\b[\s,]+(?=(?:my|the|i|i'm|i've|actually|change|fix)\b)|(?:wait|actually|sorry|i mean|oh)\b[\s,]+|(?:change|fix|correct|redo) (?:my |the )?)+(?=(.*))/.exec(s), named = over && KEY_OF(over[1]), instead = named && !OPEN[named] && !(named === 'exercise' && got.exercise && activities(got.exercise).list.length > 1);
+      if (named) s = OPEN[named] && got[named] ? `${over[0].split(/[\s,]/)[0]} ${over[1]}` : over[1];
       let cur = null;                       // the question this sentence is on so far
       const before = {};                    // what was said about each question before this sentence
       const seen = new Set(), scored = new Set();          // questions this sentence mentioned, and gave a number for
@@ -283,10 +308,12 @@ function understand(pieces) {
         if (FILLER.test(t)) continue;
         let q = named;
         if (!q && cur && !(BARE.test(t) && scored.has(cur)) && !((NO.test(t) || YES.test(t)) && answered(cur) && t.split(' ').length < 3 && !/\b(?:problems?|trouble|issues?)\b/.test(t))) q = cur;
+        if (!q && last === 'exercise' && got.exercise && adds(t)) q = last;
         if (!q && last && got[last] && !answered(last) && completes(last, got[last], t)) q = last;
+        if (!q && OPEN[last] && !cur && from[last].includes(n) && /^(?:it|that|they|which|those|these)\b/.test(t) && !DONE.test(t)) q = last;       // "I took two puffs. It helped."
         if (!q) { const n = next(); if (n && fits(n, t)) q = n; }
         if (!q) q = ORDER.find((k) => k !== 'other' && !answered(k) && fits(k, t, true)) || null;
-        if (!q && !DONE.test(t) && !NO.test(t) && !YES.test(t)) q = 'other';
+        if (!q && !DONE.test(t) && !NO.test(t) && !YES.test(t)) q = next() === 'medicines' ? 'medicines' : 'other';       // a medicine's name can be any word
         if (!q) continue;
         // a score said again in a new sentence replaces the old one; within a sentence, two numbers mean "not sure"
         const number = SCALE[q] && scores(t).length > 0;
@@ -300,30 +327,31 @@ function understand(pieces) {
   }
   const answers = {};
   for (const q of ORDER) {
-    const a = state(q), both = q === 'fatigue' ? ['fatigue', 'energy'].filter((k) => got[k]) : [q];
-    if (a) answers[q] = Object.assign(a, { said: both.map((k) => got[k]).join(', '), from: [...new Set(both.flatMap((k) => from[k]))].sort((x, y) => x - y) });
+    const a = state(q);
+    if (a) answers[q] = Object.assign(a, { said: got[q], from: from[q] });
   }
   return { answers, next: next() };
 }
 /* Does this piece fill the gap in a half-finished answer? */
 function completes(q, had, t) {
   if (SCALE[q]) return scores(t).length === 1;                 // "5 or 6?" is settled by the next number
-  const before = read(q, had), after = read(q, `${had}, ${q === 'exercise' ? asPace(had, t) : t}`);
-  return !before.ok && (after.ok || (after.minutes || null) !== (before.minutes || null) || (after.pace || null) !== (before.pace || null) || (after.mile || null) !== (before.mile || null));
+  return read(q, `${had}, ${t}`).ok;
 }
 /* Cuts a sentence into pieces, each about one question at most. */
 function cut(s) {
   const out = [];
-  for (const atom of s.split(/\s*,\s*|\s+(?:and|but|so|then|because|plus)\s+(?!a half)/)) {
+  s = s.replace(/\boverall,? (?=(?:my |the )?(?:breath|sle(?:ep|pt)|lungs?))/g, '').replace(/\b((?:breath\w*|sle(?:ep|pt)\w*)(?: [a-z']+){0,4}) overall\b/g, '$1')            // "my breathing overall was a 6" is about breathing
+    .replace(/\b((?:breath\w*|sle(?:ep|pt)\w*)[^,]*\d) overall(?=$|,| and\b)/g, '$1');
+  for (const atom of s.split(/\s*,\s*(?:(?:and|but|so|because|plus)\s+)?|\s+(?:and|but|so|because|plus)\s+(?!a half)|\s+(?=then\s)/)) {
     if (!atom.trim()) continue;
     const marks = [];
     for (const m of atom.matchAll(KEY)) {
-      const q = TOPICS.find((k) => m.groups[k]);
+      const q = ORDER.find((k) => m.groups[k]);
       const lead = SCALE[q] ? /(?:^|\s)(\d+(?:\.\d+)?) (?:for|on|with|in) (?:my |the )?$/.exec(atom.slice(0, m.index)) : null;   // "6 for breathing"
       if (!marks.length || marks[marks.length - 1].q !== q) marks.push({ q, at: lead ? lead.index : m.index });
     }
     if (!marks.length) { out.push({ q: null, t: atom.trim() }); continue; }
-    if (!SCALE[marks[0].q] && /\ban? (?:10|\d)(?:\.\d+)? $/.test(atom.slice(0, marks[0].at))) out.push({ q: null, t: atom.slice(0, marks[0].at).trim() });     // "so an 8 medicines the same"
+    if (/\ban? (?:10|\d)(?:\.\d+)? $/.test(atom.slice(0, marks[0].at)) && (!SCALE[marks[0].q] || scores(atom.slice(marks[0].at, marks[1] && marks[1].at)).length)) out.push({ q: null, t: atom.slice(0, marks[0].at).trim() });     // "so an 8 medicines the same", "a 3 overall a 5"
     else marks[0].at = 0;
     marks.forEach((k, i) => out.push({ q: k.q, t: atom.slice(k.at, i + 1 < marks.length ? marks[i + 1].at : undefined).trim() }));
   }

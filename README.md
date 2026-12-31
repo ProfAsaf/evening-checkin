@@ -1,6 +1,6 @@
 # Evening check-in
 
-A one-minute spoken diary for someone who doesn't have the energy to keep one. One big button. Press it, talk, and press Done. The screen lists seven things to mention: breathing (0 to 10), tiredness (0 to 10), medicine changes, exercise (how long, what pace), oxygen, sleep, and anything unusual. The first time, a recorded voice also reads them aloud.
+A one-minute spoken diary for someone who doesn't have the energy to keep one. One big button. Press it, talk, and press Done. The screen lists six things to mention: breathing, sleep and overall (each 1 to 10, and 10 is the best), exercise (walking, running, yoga, one or more of each), medicine, and anything else. The first time, a recorded voice also reads them aloud.
 
 The words appear on the screen as the person says them, and the answers fill in as soon as they are clear. An answer in a paler color is still being worked out. If one is wrong, they tap it and say it again.
 
@@ -14,7 +14,7 @@ It also works without looking at the screen:
 | "Change breathing" (or any other) | asks that one again |
 | "Done" | saves and finishes |
 
-Two soft notes mean "your turn to talk", and until then the screen says "Wait for the tone". Everyday words work too: energy, short of breath, wiped out, meds, sats, a rough night. If the words do not fit the number ("breathing was good, an 8"), the page asks instead of guessing. "Record" needs the microphone set to Allow for this website, and the page to be open. The microphone goes off after a minute and a half on the first screen, and nothing it hears there is kept.
+Two soft notes mean "your turn to talk", and until then the screen says "Wait for the tone". Everyday words work too: "slept like a log, a nine", "two walks and yoga". If the words do not fit the number ("breathing was terrible, a 9"), the page asks instead of guessing. Medicine and other are kept in the person's own words. "Record" needs the microphone set to Allow for this website, and the page to be open. The microphone goes off after a minute and a half on the first screen, and nothing it hears there is kept.
 
 **The code is public. The data never is.** Each recording is encrypted on the phone before it is saved or sent. Only the private key, kept on the receiver's computer, can open it. There are no accounts, no analytics and no AI service. The live answers come from a small speech model that runs on the phone itself. If automatic sending is on, the encrypted recordings go to one folder in the receiver's own Dropbox, and the page's security policy stops the browser from sending data anywhere else.
 
@@ -65,13 +65,13 @@ python pc/checkin.py show
 
 | Question | Columns |
 |---|---|
-| Breathing, tiredness | `breathing_0_10`, `fatigue_0_10`. An energy score is turned around ("my energy was a 3" is tiredness 7) and also kept as said, in `energy_0_10` |
-| Medicines | `medicines_as_usual`, `medicine_note`, `medicines_mentioned`, `medicines_maybe` |
-| Exercise | `exercised`, `exercise_minutes`, `exercise_min_per_mile` (from "a 20-minute pace", "3 miles an hour" or "2 miles in 40 minutes"), `exercise_pace` (easy, moderate, hard or mixed, if described in words), `exercise_note` |
-| Oxygen | `oxygen_checked`, `oxygen_low`, `oxygen_high` |
-| Sleep | `sleep_trouble`, `sleep_hours`, `sleep_note` |
-| Anything else | `other_note`, `all_words`, and simple word matches such as `mentions_stress` |
+| Breathing, sleep, overall | `breathing_1_10`, `sleep_1_10`, `overall_1_10`: 10 is always the best. `sleep_hours`, if mentioned |
+| Exercise | `exercised`, `exercise` (all of it in words), and for each kind `walk_times`, `walk_minutes`, `walk_min_per_mile`, `run_...`, `yoga_...`. Length and pace are kept if mentioned (`exercise_minutes`, `exercise_pace`), but not asked for. 0 times means exercise was answered without it |
+| Medicine | `medicine_note` (the words as said), `medicines_mentioned`, `medicines_maybe` |
+| Other | `other_note`, `all_words`, `oxygen_low` and `oxygen_high` if an oxygen number was mentioned, and simple word matches such as `mentions_tired` |
 
+- To listen to an answer, such as a medicine note, `answers.parquet` gives the recording (`files`, in the `audio` folder) and the second where it starts (`starts_at`).
+- Check-ins from before version 8 had other questions, and 10 was the *worst*. Their scores are kept apart, in `old_breathing_0_10`, `old_fatigue_0_10` and `old_sleep_trouble`, and are read with the rules of that time (`pc/rules_before_v8.js`).
 - The table uses the computer's transcript, which comes from a much larger speech model than the phone's. If the two disagree, `needs_check` says so.
 - Nothing is guessed. An unclear answer ("a five or a six") stays blank, and `needs_check` says why. `not_answered` lists what wasn't mentioned.
 - `medicines_mentioned` means mentioned, not taken: "I skipped my prednisone" counts. Read the note.

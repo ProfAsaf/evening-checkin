@@ -9,7 +9,7 @@ import sys
 from _site import SHOTS, SITE, WORK, checks, chrome, ok, pc, serve, speak
 from playwright.sync_api import sync_playwright
 
-SAID = ["Breathing was about a four.", "Tiredness, maybe a seven.", "I took an extra albuterol around three.", "I walked for ten minutes, slowly.", "I slept badly."]
+SAID = ["Breathing was about a four.", "I slept well, a seven.", "Overall a six.", "I walked for ten minutes, slowly, and did yoga.", "I took an extra albuterol around three."]
 wav, _ = speak([x for t in SAID for x in (t, 0.7)])
 srv, URL = serve()
 
@@ -78,7 +78,7 @@ with sync_playwright() as p:
     # first check-in: the questions are read aloud, then one recording
     until("earsState === 'ready' && voice.src", 40)
     page.click("#start")
-    until("!voice.paused && rows.fatigue.classList.contains('now')")
+    until("!voice.paused && rows.sleep.classList.contains('now')")
     page.screenshot(path=SHOTS / "2_asking.png")
     ok("questions are read aloud the first time", page.inner_text("#micText") == "Wait for the tone" and page.inner_text("#finish") == "Skip")
     page.click("#finish")
@@ -213,10 +213,10 @@ t = duckdb.sql(f"SELECT * FROM '{(WORK / 'home' / 'days.parquet').as_posix()}' O
 print("transcribed by:", "Whisper" if real else "a stand-in")
 for q in duckdb.sql(f"SELECT day::VARCHAR, question, answer, on_phone, words FROM '{(WORK / 'home' / 'answers.parquet').as_posix()}'").fetchall():
     print("   ", q)
-print(t[["day", "status", "breathing_0_10", "fatigue_0_10", "exercise_minutes", "exercise_pace", "sleep_trouble", "medicines_mentioned", "needs_check"]].to_string())
+print(t[["day", "status", "breathing_1_10", "sleep_1_10", "overall_1_10", "exercise", "medicine_note", "medicines_mentioned", "needs_check"]].to_string())
 ok("days are right", list(t.day.astype(str).str[:10]) == ["2026-03-10", "2026-03-11", "2026-03-12"] and list(t.status) == ["complete", "complete", "missing"] and t.n_checkins[0] == 3)
-ok("scores land in the right columns", (t.breathing_0_10[0], t.fatigue_0_10[0]) == (4, 7))
-ok("medicine, exercise and sleep are picked out", t.medicines_mentioned[0] == "albuterol" and bool(t.sleep_trouble[0]) and (t.exercise_minutes[0], t.exercise_pace[0]) == (10, "easy") and not bool(t.medicines_as_usual[0]))
+ok("scores land in the right columns", (t.breathing_1_10[0], t.sleep_1_10[0], t.overall_1_10[0]) == (4, 7, 6))
+ok("medicine and exercise are picked out", t.medicines_mentioned[0] == "albuterol" and (t.walk_minutes[0], t.yoga_times[0], t.exercise_pace[0]) == (10, 1, "easy"), t.exercise[0])
 ok("the morning entry is marked late", bool(t.recorded_late[1]) and not bool(t.recorded_late[0]))
 print(f"{sum(checks)} of {len(checks)} passed")
 sys.exit(0 if all(checks) else 1)

@@ -3,16 +3,15 @@
    Only the private key (on the receiver's PC) can open it. */
 'use strict';
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 7;                    // the same number as CACHE in sw.js
+const APP_VERSION = 8;                    // the same number as CACHE in sw.js
 
 const QUESTIONS = [                        // in the order understand.js expects bare answers; hint = what to say, cue = when voice/questions.mp3 asks it
-  { q: 'breathing', name: 'Breathing', hint: '0 to 10', cue: 0 },
-  { q: 'fatigue', name: 'Tiredness', hint: '0 to 10', cue: 3.79 },
-  { q: 'medicines', name: 'Medicines', hint: 'any change?', cue: 6.34 },
-  { q: 'exercise', name: 'Exercise', hint: 'how long, what pace?', cue: 8.47 },
-  { q: 'oxygen', name: 'Oxygen', hint: 'checked?', cue: 11.5 },
-  { q: 'sleep', name: 'Sleep', hint: 'any trouble?', cue: 13.27 },
-  { q: 'other', name: 'Unusual', hint: 'anything?', cue: 14.93 },
+  { q: 'breathing', name: 'Breathing', hint: '1 to 10', cue: 0 },
+  { q: 'sleep', name: 'Sleep', hint: '1 to 10', cue: 3.47 },
+  { q: 'overall', name: 'Overall', hint: '1 to 10', cue: 5.63 },
+  { q: 'exercise', name: 'Exercise', hint: 'walk, run, yoga?', cue: 8.27 },
+  { q: 'medicines', name: 'Medicine', hint: 'just say it', cue: 10.52 },
+  { q: 'other', name: 'Other', hint: 'anything?', cue: 13.08 },
 ];
 const SILENCE = 75, SETTLED = 25, LONGEST = 600;      // seconds: finish by itself after this much quiet, this much once everything is answered, or this long in all
 
@@ -312,7 +311,7 @@ function work() {
     for (const [q, a] of Object.entries(answers)) {
       const open = a.from.some((i) => !all[i].final);
       const mid = a.from.some((i) => all[i].mid);
-      if (open && (!a.ok || (mid && q === 'other'))) { if (before[q]) answers[q] = before[q]; else delete answers[q]; } else a.soon = mid;
+      if (open && (!a.ok || (mid && (q === 'other' || q === 'medicines')))) { if (before[q]) answers[q] = before[q]; else delete answers[q]; } else a.soon = mid;
     }
   }
   for (const a of Object.values(answers)) a.ids = a.from.map((i) => (all[i] || {}).id);
@@ -324,16 +323,15 @@ function mark(q) {
   if (clip) clip.marks.push({ at: Math.round((performance.now() - clip.t0) / 10) / 100, q, tap: q ? taps : 0 });
   if (ears) ears.postMessage({ kind: 'mark', q, tap: q ? taps : 0 });
 }
-let redoAs = null;                         // "change my energy": the tiredness line, answered as energy
-function again(q, as) {
+function again(q) {
   if (phase !== 'listening' || earsState !== 'ready') return;
   hush();
-  if (redo === q) endRedo(); else { redo = q; redoAs = as || q; taps++; mark(redoAs); waitRedo(); }
+  if (redo === q) endRedo(); else { redo = q; taps++; mark(q); waitRedo(); }
   lastSound = performance.now();
   paint();
 }
 function waitRedo() { clearTimeout(redoTimer); redoTimer = setTimeout(() => { if (performance.now() - lastSound > 9000) { endRedo(); paint(); } else waitRedo(); }, 3000); }
-function endRedo() { clearTimeout(redoTimer); if (redo) { redo = redoAs = null; mark(null); } }
+function endRedo() { clearTimeout(redoTimer); if (redo) { redo = null; mark(null); } }
 function paint() {
   const live = earsState === 'ready' && phase === 'listening', fresh = !Object.keys(earlier).length;
   for (const { q, hint } of QUESTIONS) {
@@ -341,7 +339,7 @@ function paint() {
     b.disabled = !live;
     b.className = redo === q ? 'now' : a ? (a.ok ? 'ok' : 'unsure') : '';
     if (live && !redo && q === next && fresh) b.classList.add('now');
-    b.lastChild.textContent = redo === q ? 'Say it now' : a ? a.show : hint;
+    b.lastChild.textContent = redo === q ? 'Say it now' : a ? a.brief || a.show : hint;
     b.classList.toggle('soon', redo !== q && !!a && !!a.soon);
     b.classList.toggle('long', redo !== q && !!a && a.show.length > 16);
   }
@@ -351,7 +349,7 @@ function paint() {
 }
 
 /* ---------- reading the questions aloud, in a recorded voice: the first time, or every time if switched on in Settings ---------- */
-const everyTime = () => localStorage.getItem('checkin-aloud') === 'every', HEARD = '5', TIPS = 17;       // raise HEARD when the questions change, so new ones are read once
+const everyTime = () => localStorage.getItem('checkin-aloud') === 'every', HEARD = '6', TIPS = 14.48;       // raise HEARD when the questions change, so new ones are read once
 let quiet = null;
 const voice = new Audio();
 // loaded whole, because Safari cannot play sound that a service worker hands over piece by piece
@@ -419,7 +417,7 @@ async function talk(list) {
   } catch (e) { /* a missing sound must not stop a check-in */ }
   if (talking !== me) return;                                // something else is being said by now
   talking = null;
-  aside(redoAs);
+  aside(redo);
   lastSound = performance.now();
   paint();
 }
@@ -436,7 +434,7 @@ async function obey(c) {
   if (c.do === 'left') await talk([...sayLeft(order(), known(), replies || {}), 'tone']);
   if (c.do === 'read') await talk([...sayBack(order(), known(), replies || {}), 'tone']);
   if (c.do === 'help') await talk(['help', 'tone']);
-  if (c.do === 'change') { await talk([c.as, 'go ahead', 'tone']); if (phase === 'listening' && redo !== c.q) again(c.q, c.as); }
+  if (c.do === 'change') { await talk([c.q, 'go ahead', 'tone']); if (phase === 'listening' && redo !== c.q) again(c.q); }
 }
 
 /* ---------- starting by voice: while the first screen says so, the microphone listens for "record". Nothing is kept ---------- */

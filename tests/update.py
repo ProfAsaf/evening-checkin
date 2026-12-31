@@ -2,6 +2,7 @@
 
     python tests/update.py <empty work folder> [folder with an older version of the page]
 """
+import os
 import re
 import shutil
 import sys
@@ -16,6 +17,9 @@ wav, _ = speak([3.0, "Hello."])
 srv, URL = serve()
 
 
+clock = [time.time() - 3600]
+
+
 def publish(source, version):
     """Puts a version of the page on the test site."""
     for f in ("index.html", "app.js", "sw.js", "understand.js", "talk.js", "ears.js", "mic.js", "style.css"):
@@ -23,6 +27,10 @@ def publish(source, version):
     for f, rx in (("app.js", r"APP_VERSION = \d+"), ("sw.js", r"checkin-v\d+")):
         s = (SITE / f).read_text(encoding="utf-8")
         (SITE / f).write_text(re.sub(rx, lambda m: re.sub(r"\d+$", str(version), m.group()), s), encoding="utf-8")
+    # this small server tells versions apart by whole seconds, so two in the same second would look the same to the browser
+    clock[0] += 2
+    for f in SITE.glob("*.*"):
+        os.utime(f, (clock[0], clock[0]))
 
 
 with sync_playwright() as p:
@@ -85,6 +93,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(1000)
     ok("a new version never interrupts a check-in", page.evaluate("phase === 'listening'") and page.evaluate("APP_VERSION") == NOW)
     page.goto(URL)
-    ok("it is there the next time", until(shown(NOW + 1)))
+    ok("it is there the next time", until(shown(NOW + 1)), page.evaluate("""Promise.all([caches.keys(), navigator.serviceWorker.getRegistration()]).then(([k, r]) => [APP_VERSION, screen, phase, k, document.hidden,
+        { ...sessionStorage }, ...['installing', 'waiting', 'active'].map((x) => r[x] && x + ' ' + r[x].state), (navigator.serviceWorker.controller || {}).state])"""))
     ctx.close()
 done()
