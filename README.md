@@ -16,7 +16,11 @@ It also works without looking at the screen:
 
 Two soft notes mean "your turn to talk", and until then the screen says "Wait for the tone". Everyday words work too: "slept like a log, a nine", "two walks and yoga". If the words do not fit the number ("breathing was terrible, a 9"), the page asks instead of guessing. Medicine and other are kept in the person's own words. "Record" needs the microphone set to Allow for this website, and the page to be open. The microphone goes off after a minute and a half on the first screen, and nothing it hears there is kept.
 
+**History** shows past answers as large bar charts, by week, month or year: the three scores, exercise, and how days with exercise compare with days without it. Tap a bar to see everything for that day. It uses what the phone understood, so the table on the computer is the more exact one.
+
 **The code is public. The data never is.** Each recording is encrypted on the phone before it is saved or sent. Only the private key, kept on the receiver's computer, can open it. There are no accounts, no analytics and no AI service. The live answers come from a small speech model that runs on the phone itself. If automatic sending is on, the encrypted recordings go to one folder in the receiver's own Dropbox, and the page's security policy stops the browser from sending data anywhere else.
+
+For History, the phone also keeps the scores and the exercise (kind, minutes, distance), and these are not encrypted: anyone who can open the phone can see them. It keeps no sound and none of the person's words, so medicine and other notes are not in History. So could another page on the same github.io address, if it were opened in the same browser. They are never sent, and "Delete everything on this phone" removes them. Recordings made before version 10 cannot be shown there, because only the computer can open them.
 
 This is a diary, not a medical device. Nobody is watching it live.
 
@@ -52,7 +56,7 @@ What the phone then holds is a key to that one folder. It can add, replace or de
 4. In Apple's Shortcuts app, open Automation and add a new one: **Time of Day**, for example 8:30 pm, daily. Choose to be asked before it runs, so it arrives as a notification. For the action, choose **Open URLs** and enter the page address. (Apple's wording varies by iOS version.)
 5. To open it by voice, also make a normal shortcut with the same **Open URLs** action and name it, for example, "Evening check-in". Then "Hey Siri, evening check-in" opens the page, and "record" starts it.
 
-Safari can clear a page's saved data after about a week without use. Recordings already sent are safe, but the phone would need to be connected again and would download the speech model again.
+Safari can clear a page's saved data after about a week without use. Recordings already sent are safe, but History would start over, and the phone would need to be connected again and would download the speech model again.
 
 ## Whenever you want to look
 
@@ -80,16 +84,17 @@ python pc/checkin.py show
 ## Tests
 
 ```
-node --test tests/understand.test.js
+node --test tests/understand.test.js tests/history.test.js
 python -m pytest -q
 python tests/live.py <empty work folder>
 python tests/voice.py <empty work folder>
 python tests/update.py <empty work folder>
 python tests/crash.py <empty work folder>
+python tests/history.py <empty work folder>
 python tests/e2e.py <empty work folder>
 ```
 
-The first checks how spoken answers are read, and the second the computer's tables. `live.py` tries the live answers with the real speech model, `voice.py` a whole check-in without touching the screen, and `update.py` that phones move to a new version by themselves. With every change, raise `APP_VERSION` in `app.js` and `CACHE` in `sw.js` together. `crash.py` checks that recording goes on if that model is too much for the phone. `e2e.py` runs the whole path: the page in Chrome with a computer-made voice, a throwaway key and a stand-in for Dropbox. Add `--whisper` to transcribe for real.
+The first checks how spoken answers are read and how History adds them up, and the second the computer's tables. `live.py` tries the live answers with the real speech model, `voice.py` a whole check-in without touching the screen, and `update.py` that phones move to a new version by themselves. With every change, raise `APP_VERSION` in `app.js` and `CACHE` in `sw.js` together. `history.py` opens the History screen with made-up answers. `crash.py` checks that recording goes on if that model is too much for the phone. `e2e.py` runs the whole path: the page in Chrome with a computer-made voice, a throwaway key and a stand-in for Dropbox. Add `--whisper` to transcribe for real.
 
 ## Files made elsewhere
 

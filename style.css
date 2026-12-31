@@ -1,11 +1,11 @@
 /* dark on every phone, whatever its own setting; light only if chosen in Settings */
 :root{
   color-scheme:dark;
-  --bg:#0b1114; --ink:#f6faf8; --muted:#b3c4c4; --line:#3d5359; --raise:#172226; --lamp:#ffc774; --on-lamp:#211300; --danger:#ff9d90; --good:#7fdcac;
+  --bg:#0b1114; --ink:#f6faf8; --muted:#b3c4c4; --line:#3d5359; --raise:#172226; --lamp:#ffc774; --on-lamp:#211300; --danger:#ff9d90; --good:#7fdcac; --bar:#5aa9f0; --plain:#7f9599;
 }
 :root.light{
   color-scheme:light;
-  --bg:#f7f8f5; --ink:#0f1c20; --muted:#43565b; --line:#b4c1be; --raise:#fff; --lamp:#8a4800; --on-lamp:#fff; --danger:#a3271c; --good:#1d6b45;
+  --bg:#f7f8f5; --ink:#0f1c20; --muted:#43565b; --line:#b4c1be; --raise:#fff; --lamp:#8a4800; --on-lamp:#fff; --danger:#a3271c; --good:#1d6b45; --bar:#1f62b0; --plain:#6b7d82;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:400 20px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
@@ -66,6 +66,59 @@ button:disabled{opacity:.5}
 .row input{width:30px;height:30px;accent-color:var(--lamp);flex:none}
 .danger{color:var(--danger)}
 #settingsNote{min-height:30px;margin-top:12px;font-weight:600}
+
+/* history: large numbers, thick bars, one color. Orange is the day that was tapped */
+#openPast{min-height:72px}
+#past .link{font-size:24px}
+#spans{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+#spans button{min-height:60px;border-radius:18px;border:3px solid var(--line);font-size:24px;font-weight:700}
+#spans button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+#pastNote{margin-top:0}
+#pastNote:empty,#older:empty{display:none}
+#past h2{font-size:30px;line-height:1.15;letter-spacing:-.015em;margin:0}
+#past h3{font-size:23px;margin:0}
+.card{padding:22px 0;border-top:2px solid var(--line)}
+.card:first-child{padding-top:4px;border-top:0}
+.head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0 14px}
+.head strong{font-size:52px;line-height:1.05;letter-spacing:-.02em}
+.head small{font-size:21px;font-weight:400;letter-spacing:0;color:var(--muted)}
+.change{font-size:21px;line-height:1.3;color:var(--muted)}
+.chart{display:block;width:100%;height:auto;margin-top:6px;touch-action:manipulation;cursor:pointer}
+.chart text{font-family:inherit;fill:var(--muted);font-size:18px}
+.chart .value{fill:var(--ink);font-size:22px;font-weight:700}
+.chart .bar{fill:var(--bar)}
+.chart .picked .bar{fill:var(--lamp)}
+.chart .picked .tick{fill:var(--ink);font-weight:700}
+.chart .gap{fill:var(--plain)}
+.chart .full{fill:var(--raise)}
+.chart .grid{stroke:var(--line);stroke-width:1}
+.chart .base{stroke:var(--plain);stroke-width:2}
+.key{display:flex;align-items:center;gap:10px;font-size:20px;color:var(--muted)}
+.key i{width:18px;height:18px;border-radius:50%;background:var(--bar)}
+.kinds,#days{list-style:none;margin:0;padding:0}
+.kinds{margin-top:10px;font-size:22px}
+.kinds li{display:flex;justify-content:space-between;gap:16px;padding:5px 0}
+.kinds span{text-align:right;color:var(--muted)}
+.across{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;margin-top:8px}
+.across b{font-size:26px}
+.card h3{margin-top:14px!important}
+.track{grid-column:1/-1;height:20px;border-radius:0 4px 4px 0;background:var(--raise)}
+.track i{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--bar)}
+.plain .track i{background:var(--plain)}
+.across + .change,.across ~ .change{margin-top:16px}
+#days li{padding:14px 0;border-top:1px solid var(--line);font-size:21px;overflow-wrap:anywhere}
+.scores span{display:inline-block;margin-right:12px}
+.what{color:var(--muted)}
+#older{color:var(--muted)}
+#picked{position:sticky;bottom:0;margin:0 -20px calc(-20px - env(safe-area-inset-bottom));padding:12px 20px calc(16px + env(safe-area-inset-bottom));max-height:60vh;overflow-y:auto;background:var(--raise);border-top:4px solid var(--lamp);font-size:22px;line-height:1.35;overflow-wrap:anywhere}
+.step{display:grid;grid-template-columns:56px minmax(0,1fr) 56px 56px;align-items:center;gap:6px;text-align:center;font-size:24px}
+.step button{min-height:56px;font-size:40px;line-height:1}
+
+@media (max-width:350px){
+  .head strong{font-size:42px}
+  #past h2{font-size:26px}
+  #spans button{font-size:21px}
+}
 
 /* the smallest iPhones, and when Safari's bars take up room */
 @media (max-height:640px){

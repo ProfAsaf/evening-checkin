@@ -200,24 +200,31 @@ function details(t) {
   if (!mile && minutes && miles && minutes / miles >= 4 && minutes / miles <= 90) mile = tenth(minutes / miles);
   return { times, minutes, pace: (PACE.find((p) => p[1].test(t)) || [null])[0], mile, miles, shown };
 }
+function add(list, b, another) {
+  const a = list.find((x) => x.kind === b.kind);
+  if (!a) { list.push(b); return; }
+  if (!another && (!a.minutes || !b.minutes || a.minutes === b.minutes)) {                      // the same one, said again or with more detail
+    Object.assign(a, { times: Math.max(a.times, b.times), minutes: a.minutes || b.minutes, pace: b.pace || a.pace, miles: b.miles || a.miles, ...(b.mile || !a.shown ? { mile: b.mile || a.mile, shown: b.shown } : {}) });
+    return;
+  }
+  const mile = a.mile && b.mile && a.minutes && b.minutes ? tenth((a.minutes + b.minutes) / (a.minutes / a.mile + b.minutes / b.mile)) : null;         // total time over total distance
+  const miles = a.miles && b.miles ? Math.round((a.miles + b.miles) * 100) / 100 : null;
+  Object.assign(a, { times: a.times + b.times, minutes: (a.minutes || 0) + (b.minutes || 0) || null, pace: a.pace && b.pace && a.pace !== b.pace ? 'mixed' : a.pace || b.pace, mile, miles, shown: mile ? `${mile} min/mile` : miles && `${miles} miles` });
+}
 function activities(t) {
   const { out, loose } = mentions(t), list = [];
-  for (const { kind, t: said } of out) {
-    const b = { kind, ...details(said) }, a = list.find((x) => x.kind === kind);
-    if (!a) { list.push(b); continue; }
-    if (!AGAIN.test(said) && (!a.minutes || !b.minutes || a.minutes === b.minutes)) {           // the same one, said again or with more detail
-      Object.assign(a, { times: Math.max(a.times, b.times), minutes: a.minutes || b.minutes, pace: b.pace || a.pace, miles: b.miles || a.miles, ...(b.mile || !a.shown ? { mile: b.mile || a.mile, shown: b.shown } : {}) });
-      continue;
-    }
-    const mile = a.mile && b.mile && a.minutes && b.minutes ? tenth((a.minutes + b.minutes) / (a.minutes / a.mile + b.minutes / b.mile)) : null;       // total time over total distance
-    const miles = a.miles && b.miles ? Math.round((a.miles + b.miles) * 100) / 100 : null;
-    Object.assign(a, { times: a.times + b.times, minutes: (a.minutes || 0) + (b.minutes || 0) || null, pace: a.pace && b.pace && a.pace !== b.pace ? 'mixed' : a.pace || b.pace, mile, miles, shown: mile ? `${mile} min/mile` : miles && `${miles} miles` });
-  }
+  for (const { kind, t: said } of out) add(list, { kind, ...details(said) }, AGAIN.test(said));
   return { list, loose };
 }
 const long = (min) => (min >= 90 && min % 30 === 0 ? `${min / 60} hours` : `${min} min`);
 const title = (a) => a.kind.charAt(0).toUpperCase() + a.kind.slice(1) + (a.times > 1 ? ` ×${a.times}` : '');
 const describe = (a) => [title(a) + (a.minutes ? `${a.times > 1 ? ',' : ''} ${long(a.minutes)}` : ''), a.shown || a.pace].filter(Boolean).join(', ');
+/* The exercise of several check-ins as one day's (for history.js, which keeps no words to read again). */
+function together(lists) {
+  const list = [];
+  for (const b of lists.flat()) add(list, { ...b }, false);
+  return { list, show: list.map(describe).join(' + ') || 'None' };
+}
 const READ = {
   scale(t, q) {
     const n = scores(t), h = q === 'sleep' && /\b(\d+(?:\.\d+)?)(?: (?:to|or) \d+)? hours?\b/.exec(t), more = h ? { hours: +h[1] } : {};
@@ -437,10 +444,10 @@ function cut(s) {
   return out;
 }
 
-root.understand = understand; root.command = command; root.starts = starts;
+root.understand = understand; root.command = command; root.starts = starts; root.together = together;
 root.QUESTION_ORDER = ORDER;
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { understand, command, starts, ORDER };
+  module.exports = { understand, command, starts, together, ORDER };
   if (require.main === module) {            // used by pc/checkin.py: a list of check-ins in, a list of answers out
     let text = '';
     process.stdin.setEncoding('utf8').on('data', (d) => { text += d; }).on('end', () => process.stdout.write(JSON.stringify(JSON.parse(text).map((p) => understand(p).answers))));

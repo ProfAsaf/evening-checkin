@@ -3,7 +3,7 @@
    Only the private key (on the receiver's PC) can open it. */
 'use strict';
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 9;                    // the same number as CACHE in sw.js
+const APP_VERSION = 10;                   // the same number as CACHE in sw.js
 
 const QUESTIONS = [                        // in the order understand.js expects bare answers; hint = what to say, cue = when voice/questions.mp3 asks it
   { q: 'breathing', name: 'Breathing', hint: '1 to 10', cue: 0 },
@@ -24,20 +24,20 @@ function whichDay(rows) {
   return h < 4 || (h < 12 && days.size && !days.has(yesterday())) ? yesterday() : today();
 }
 
-/* ---------- storage: only encrypted recordings, plus the day and whether each was sent ---------- */
-let dbPromise;
-function db() {
-  return dbPromise || (dbPromise = new Promise((ok, no) => {
-    const r = indexedDB.open('evening-checkin', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('entries', { keyPath: 'id' });
+/* ---------- storage: the recordings, encrypted, plus the day and whether each was sent. Apart from them, for History, the scores and exercise alone, which never leave this phone ---------- */
+const RECORDINGS = ['evening-checkin', 'entries'], ANSWERS = ['checkin-history', 'answers'], opened = {};
+function db([name, table]) {
+  return opened[name] || (opened[name] = new Promise((ok, no) => {
+    const r = indexedDB.open(name, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(table, { keyPath: 'id' });
     r.onsuccess = () => ok(r.result);
-    r.onerror = () => { dbPromise = null; no(r.error); };
+    r.onerror = () => { delete opened[name]; no(r.error); };
   }));
 }
-async function store(mode, fn) {
-  const d = await db();
+async function store(mode, fn, where = RECORDINGS) {
+  const d = await db(where);
   return new Promise((ok, no) => {
-    const t = d.transaction('entries', mode), r = fn(t.objectStore('entries'));
+    const t = d.transaction(where[1], mode), r = fn(t.objectStore(where[1]));
     t.oncomplete = () => ok(r && r.result);
     t.onerror = t.onabort = () => no(t.error);
   });
@@ -65,8 +65,11 @@ async function save(status) {
   entry.rev += 1; entry.status = status; entry.saved_at = new Date().toISOString();
   entry.answers = [{ q: 'all', tap: null, clips }];
   entry.heard = pieces(); entry.screen = answers;                       // what the phone made of it, to compare with the better transcript
+  let row = null;
+  try { row = keep(entry, answers); } catch (e) { /* History is an extra: it must never cost a check-in */ }
   const sealed = await lock(entry);
   await store('readwrite', (s) => s.put({ id: entry.id, rev: entry.rev, day: entry.day, status, sentAt: null, sealed }));
+  if (row) store('readwrite', (s) => s.put(row), ANSWERS).catch(() => {});       // not waited for, either
 }
 function newEntry(day) {
   const now = new Date();
@@ -532,7 +535,8 @@ async function finish() {
   setPhase('saving');
   await Promise.all([stopClip(), lastWords()]);
   if (!clips.length || clips.every((c) => c.peak !== null && c.peak < 0.02)) {
-    if (entry.rev) await store('readwrite', (s) => s.delete(entry.id)).catch(() => {});
+    const { id, rev } = entry;
+    if (rev) for (const where of [RECORDINGS, ANSWERS]) await store('readwrite', (s) => s.delete(id), where).catch(() => {});
     entry = null; setPhase('idle'); retry = true;
     message('I did not hear you', 'Make sure nothing covers the bottom of the phone.', 'Try again', begin);
     await talk(['not heard']);
@@ -570,6 +574,13 @@ async function home(justSaved) {
   sendAndTell();
   startEars();
   if (!justSaved) waitForRecord();
+}
+
+/* ---------- history (drawn by history.js) ---------- */
+async function past() {
+  const [kept, all] = await Promise.all([store('readonly', (s) => s.getAll(), ANSWERS), allRows()]), ids = new Set(kept.map((r) => r.id));
+  show('past');                              // first, because the charts are drawn to the width of the screen
+  drawPast(kept, today(), all.filter((r) => !ids.has(r.id)).length);
 }
 
 /* ---------- settings ---------- */
@@ -611,6 +622,8 @@ $('more').onclick = more;
 $('messageBack').onclick = () => (phase === 'paused' ? show('ask') : home());
 $('openSettings').onclick = () => settings();
 $('closeSettings').onclick = () => home();
+$('openPast').onclick = () => past().catch(() => message('History did not open', 'Close this page and open it again.'));
+$('closePast').onclick = $('closePast2').onclick = () => home();
 $('aloud').onchange = () => localStorage.setItem('checkin-aloud', $('aloud').checked ? 'every' : 'first');
 $('live').onchange = () => { stopEars('off'); localStorage.setItem(EARS, $('live').checked ? '0' : 'off'); startEars(); };
 $('light').onchange = () => { localStorage.setItem('checkin-light', $('light').checked ? 'on' : 'off'); colors(); };
@@ -625,9 +638,12 @@ $('byHand').onclick = async () => {
 $('disconnect').onclick = () => twice('disconnect', 'Check-ins will stay on this phone until it is set up again.', () => { localStorage.removeItem('checkin-dropbox'); access = null; return 'Automatic sending is off.'; });
 $('wipe').onclick = async () => {
   const unsent = (await allRows()).filter((r) => !r.sentAt).length;
-  twice('wipe', unsent ? `${unsent} not sent yet will be lost for good.` : 'Everything has been sent already.', async () => { await store('readwrite', (s) => s.clear()); earlier = {}; return 'Everything on this phone is deleted.'; });
+  twice('wipe', unsent ? `${unsent} not sent yet will be lost for good.` : 'Everything has been sent already.', async () => { for (const where of [RECORDINGS, ANSWERS]) await store('readwrite', (s) => s.clear(), where); earlier = {}; return 'Everything on this phone is deleted.'; });
 };
-document.addEventListener('visibilitychange', () => { if (document.hidden) { invited = false; stopWaiting(); pause(); } else if (screen === 'home') home(); else waitForRecord(); });
+let left = 0;                               // left open on History or Settings: the next evening should start with the big button again
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { left = Date.now(); invited = false; stopWaiting(); pause(); } else if (screen === 'home' || (['past', 'settings'].includes(screen) && Date.now() - left > 300000)) home(); else waitForRecord();
+});
 window.addEventListener('pagehide', () => { busy(false); stopWaiting(); pause(); });
 window.addEventListener('online', () => { if (screen === 'home') sendAndTell(); });
 window.addEventListener('hashchange', () => { if (phase === 'idle') connectFromLink(); });

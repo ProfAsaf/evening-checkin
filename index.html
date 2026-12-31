@@ -24,6 +24,7 @@
   </div>
   <button id="start" class="go"><span id="startText"></span><span id="startDay" class="sub"></span><span id="sayStart" class="sub"></span></button>
   <p id="note" role="status"></p>
+  <button id="openPast" class="second">History</button>
   <p id="getting"></p>
 </main>
 
@@ -41,6 +42,22 @@
   </div>
   <button id="messageMain" class="main"></button>
   <button id="messageBack" class="second">Back</button>
+</main>
+
+<main id="past" class="screen" hidden>
+  <div class="top"><h1>History</h1><button id="closePast" class="link">Close</button></div>
+  <div id="spans" role="group" aria-label="How far back"><button data-span="week">Week</button><button data-span="month">Month</button><button data-span="year">Year</button></div>
+  <p id="pastNote" class="lead"></p>
+  <div id="charts"></div>
+  <h2 id="daysTitle">Each day</h2>
+  <ul id="days"></ul>
+  <button id="moreDays" class="second" hidden>Show more days</button>
+  <p id="older"></p>
+  <button id="closePast2" class="second">Close</button>
+  <div id="picked" hidden>
+    <div class="step"><button id="earlierDay" aria-label="The one before">‹</button><strong id="pickedDay" role="status"></strong><button id="laterDay" aria-label="The one after">›</button><button id="closeDay" aria-label="Close">×</button></div>
+    <div id="pickedWords"></div>
+  </div>
 </main>
 
 <main id="settings" class="screen" hidden>
@@ -68,12 +85,14 @@
     <h2>Where your voice goes</h2>
     <p>Each recording is locked (encrypted) on this phone before it is saved or sent. Only the person holding the key can open it. With automatic sending on, the locked recording goes to that person's private Dropbox folder. Dropbox cannot listen to it, and this phone can add to that folder but cannot open what is in it.</p>
     <p>The answers on the screen are worked out on this phone. No speech service hears your voice. While the first screen says “or say record”, the microphone is on, for up to a minute and a half. Nothing is kept until the check-in starts.</p>
+    <p>For the History screen, this phone also keeps your scores and exercise, but not your voice or your words. They are not sent anywhere. Anyone who can open this phone can see them.</p>
   </div>
 </main>
 
 <script src="config.js"></script>
 <script src="understand.js"></script>
 <script src="talk.js"></script>
+<script src="history.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

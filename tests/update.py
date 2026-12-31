@@ -22,8 +22,11 @@ clock = [time.time() - 3600]
 
 def publish(source, version):
     """Puts a version of the page on the test site."""
-    for f in ("index.html", "app.js", "sw.js", "understand.js", "talk.js", "ears.js", "mic.js", "style.css"):
-        shutil.copy(source / f, SITE / f)
+    for f in ("index.html", "app.js", "sw.js", "understand.js", "talk.js", "history.js", "ears.js", "mic.js", "style.css"):
+        if (source / f).exists():
+            shutil.copy(source / f, SITE / f)
+        else:
+            (SITE / f).unlink(missing_ok=True)              # an older version did not have it yet
     for f, rx in (("app.js", r"APP_VERSION = \d+"), ("sw.js", r"checkin-v\d+")):
         s = (SITE / f).read_text(encoding="utf-8")
         (SITE / f).write_text(re.sub(rx, lambda m: re.sub(r"\d+$", str(version), m.group()), s), encoding="utf-8")

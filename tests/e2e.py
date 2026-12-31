@@ -64,7 +64,7 @@ with sync_playwright() as p:
     page.goto(URL)
     on("home")
     seen = page.inner_text("#home").split("\n")
-    ok("home is one button (and Settings)", [x for x in seen if x.strip() and not x.startswith("Getting live")] == ["Settings", "Evening check-in"], seen)
+    ok("home is one big button (and History and Settings)", [x for x in seen if x.strip() and not x.startswith("Getting live")] == ["Settings", "Evening check-in", "History"], seen)
     fits("1_home")
 
     # scan the setup code
@@ -96,8 +96,21 @@ with sync_playwright() as p:
     raw = page.evaluate("allRows().then(r => JSON.stringify(r))")
     ok("only encrypted recordings are stored and sent", all("clips" not in x and '"ct"' in x for x in (raw, (box / uploads[1]).read_text())))
 
+    # History shows what was just answered, from answers that stay here
+    page.click("#openPast")
+    on("past")
+    print("   history:", page.inner_text("#days").replace("\n", " | "))
+    shown = page.evaluate("Object.entries(earlier).filter(([q, a]) => a.ok && !['medicines', 'other'].includes(q)).map(([q, a]) => a.show)")          # the voice starts before the tone here, so the phone may miss the first words
+    ok("what the phone showed tonight is in History", len(shown) >= 2 and all(x in page.inner_text("#days") for x in shown) and page.locator("#days li").count() == 1, shown)
+    row = page.evaluate("store('readonly', (s) => s.getAll(), ANSWERS)")
+    ok("only scores and exercise are kept for it, no sound and no words", len(row) == 1 and set(row[0]) <= {"id", "day", "at", "breathing", "sleep", "overall", "exercise"} and "albuterol" not in json.dumps(row), row)
+    ok("and they are not sent", len(uploads) == 2 and page.evaluate("fileText([]).length") < 100 and "albuterol" not in (box / uploads[1]).read_text())
+    page.click("#closePast")
+    on("home")
+
     # add more, with no connection; a phone call interrupts
     mode["now"] = "offline"
+    page.evaluate("window.realKeep = keep; window.keep = () => { throw new Error('history is broken'); }; 0")
     page.click("#start")
     until("phase === 'listening'")
     ok("questions are not read the second time", page.evaluate("localStorage.getItem('checkin-heard') === HEARD"))
@@ -112,6 +125,8 @@ with sync_playwright() as p:
     page.click("#finish")
     until("document.getElementById('note').textContent.startsWith('Saved. It will send later')")
     ok("no connection: kept on the phone", len(uploads) == 2)
+    ok("a fault in History never costs a check-in", page.evaluate("allRows().then(r => r.length)") == 2 and page.evaluate("store('readonly', (s) => s.count(), ANSWERS)") == 1)
+    page.evaluate("window.keep = realKeep; 0")
     mode["now"] = "ok"
     page.evaluate("window.dispatchEvent(new Event('online'))")
     until("document.getElementById('note').textContent === 'Sent'")
@@ -196,6 +211,7 @@ with sync_playwright() as p:
     page.click("#wipe")
     until("document.getElementById('settingsNote').textContent.includes('is deleted')")
     ok("turning off and deleting each ask twice", kept == 4 and page.evaluate("allRows().then(r => r.length)") == 0, kept)
+    ok("deleting empties History too", page.evaluate("store('readonly', (s) => s.count(), ANSWERS)") == 0)
 
     srv.shutdown()
     srv.server_close()
